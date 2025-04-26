@@ -341,7 +341,7 @@ func Decode(c net.Conn) error {
 					if base.RawLog {
 						logger.Log.Trace().Msg(raw_temperatures)
 					}
-					err := mqtt.Publish(base.MqttTopic, true, string(linearJSON))
+					err := mqtt.Publish(base.MqttTopic, false, string(linearJSON))
 					if err != nil {
 						logger.Log.Error().Msgf("error sending data to MQTT server: %s", err.Error())
 					}
