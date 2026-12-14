@@ -73,6 +73,11 @@ const (
 
 	rawLogKey     string = "RAWLOG"
 	rawLogDefault bool   = false
+
+	rawCaptureEnabledKey     string = "RAW_CAPTURE_ENABLED"
+	rawCaptureEnabledDefault bool   = true
+	rawCaptureDirKey         string = "RAW_CAPTURE_DIR"
+	rawCaptureDirDefault     string = "./capture"
 )
 
 var (
@@ -89,6 +94,8 @@ var (
 	RunningThrottleSeconds         float64
 	BaseSHM                        string
 	RawLog                         bool
+	RawCaptureEnabled              bool
+	RawCaptureDir                  string
 )
 
 func init() {
@@ -182,9 +189,9 @@ func init() {
 		if err != nil {
 			BaseSHM = baseSHMDefault
 		}
-	}
-	if BaseSHM[len(BaseSHM)-1:] != "/" {
-		BaseSHM = BaseSHM + "/"
+		if BaseSHM[len(BaseSHM)-1:] != "/" {
+			BaseSHM = BaseSHM + "/"
+		}
 	}
 
 	if len(os.Getenv(rawLogKey)) == 0 {
@@ -196,4 +203,18 @@ func init() {
 		}
 	}
 	log.Print("RAWLOG: ", RawLog)
+
+	if len(os.Getenv(rawCaptureEnabledKey)) == 0 {
+		RawCaptureEnabled = rawCaptureEnabledDefault
+	} else {
+		RawCaptureEnabled, err = strconv.ParseBool(os.Getenv(rawCaptureEnabledKey))
+		if err != nil {
+			RawCaptureEnabled = rawCaptureEnabledDefault
+		}
+	}
+	RawCaptureDir = os.Getenv(rawCaptureDirKey)
+	if len(RawCaptureDir) == 0 {
+		RawCaptureDir = rawCaptureDirDefault
+	}
+	log.Print("RAW_CAPTURE_ENABLED: ", RawCaptureEnabled, " RAW_CAPTURE_DIR: ", RawCaptureDir)
 }

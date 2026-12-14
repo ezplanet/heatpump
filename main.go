@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"heatpump/base"
+	"heatpump/capture"
 	"heatpump/decoder"
 	"heatpump/logger"
 )
@@ -59,7 +60,23 @@ func main() {
 		}
 		errorCount = 0
 		logger.Log.Trace().Msg("now decoding data stream...")
-		err = decoder.Decode(conn)
+		var stream net.Conn = conn
+		var recorder *capture.Conn
+		if base.RawCaptureEnabled {
+			recorder, err = capture.Wrap(conn, capture.Config{Directory: base.RawCaptureDir})
+			if err != nil {
+				logger.Log.Error().Err(err).Msg("raw capture could not be started; continuing without capture")
+			} else {
+				stream = recorder
+				logger.Log.Info().Msgf("recording raw bridge stream to %s", base.RawCaptureDir)
+			}
+		}
+		err = decoder.Decode(stream)
+		if recorder != nil {
+			if captureErr := recorder.CaptureError(); captureErr != nil {
+				logger.Log.Error().Err(captureErr).Msg("raw capture failed; telemetry decoder continued")
+			}
+		}
 		if err == io.EOF {
 			logger.Log.Fatal().Msgf("end of data from %s", base.VitocalModbusTcp)
 			break

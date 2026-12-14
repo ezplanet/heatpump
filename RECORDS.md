@@ -31,14 +31,14 @@ Record Size = 27 - Values Size = 22
 01 03 22 
 ```
 Byte 3 -
-Compressor Status: 0x02 = STANDBY; 0x10 = REQUIRED; 0x30 = DEFROST STARTING; 0x50 DEFROST ACTIVE
+Compressor Status: 0x10 = REQUIRED; 0x02 = STANDBY; 0x30 = DEFROST STARTING; 0x50 DEFROST ACTIVE
 bitmap:
 ```
 X X X X X X X X
   | | |     | |      
   | | |     | +- 0 = OFF; 1 = Auto
-  | | |     +- 0 = Compressor required; 1 = Standby
-  | | +- 0 Compressor OFF; 1 = Compressor Required
+  | | |     +- 0 = Compressor required; 1 = Compressor OFF
+  | | +- 1 = Compressor off
   | +- 1 = Defrost starting
   +- 1 = Defrost Active
 ```
@@ -66,7 +66,7 @@ Record Size = 11 - Values Size = 6
              +--- Circulation Pump + Compressor status           
 ```
 Byte 3 -
-Compressor status: 0x00 = OFF; 0x01 = RUNNING; 0x10 = ALWAYS; 0x80 CRANKCASE HEATER ON
+Compressor status: 0x00 = OFF; 0x01 = RUNNING; 0x10 = ALWAYS; 0x80 OIL HEATER ON
 bitmap:
 ```
 X X X X X X X X
@@ -81,22 +81,28 @@ bitmap:
 ```
 X X X X X X X X
   |     | |   |
-  |     | |   + Compressor starting/ready
+  |     | |   + Compressor starting
   |     | +- Compressor running
   |     +- Thrust (getting to temperature)  
   +- Circulation Pump ON
 ```
-Byte 7 and 8 -
-Machine Active: 0x0000 = OFF; 0x0001 = ON
-Circulation Pump: 0x0000 = OFF; 0x0200 = VENTING; 0x0600 = ON;
+Byte 7 -
+Circulation Pump: 0x0000 = OFF; 0x0200 = VENTING; 0x0601 = ON;
 Compressor: 0x0000 = OFF; 0x8000 = ON
 bitmap:
 ```
-X X X X  X X X X  X X X X  X X X X
-|          | |                   |        
-|          | |                   +--- Machine Active
-|          | +--- Circulation Pump ON
-|          +--- Machine Active
+X X X X X X X X 
+| | |         
+| | |      
+| | +--- Circulation Pump ON
+|  +--- Machine Active
 +--- Compressor ON  
+```
+Byte 8 -
+bitmap:
+```
+X X X X X X X X 
+              |
+              + Machine Active
 ```
 #### ERRORS

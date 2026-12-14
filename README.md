@@ -76,3 +76,27 @@ This service reads the modbus data stream from the heat pump and encodes it into
 Repositories: github.com and local gitea
 
 
+
+
+## Passive raw traffic capture
+
+The application can record the complete byte stream received from the serial-to-TCP bridge **before** the existing decoder examines it. The recorder is a transparent `net.Conn` wrapper: it does not send data, split frames, change bytes, or alter the existing response filtering and MQTT payload generation.
+
+Capture is enabled by default. Configure it with:
+
+```dotenv
+RAW_CAPTURE_ENABLED=true
+RAW_CAPTURE_DIR=./capture
+```
+
+Set `RAW_CAPTURE_ENABLED=false` to disable it. The directory is created automatically. Capture files are named `heatpump-raw-YYYY-MM-DD-PID.jsonl`; records are appended to the daily file for that process. The `.jsonl` format has one JSON object per line:
+
+- `connection_open` records include the UTC start time and local/remote TCP endpoints.
+- `data` records include a UTC timestamp, connection identifier, monotonically increasing read sequence, byte offset in the stream, byte count and exact bytes as hexadecimal.
+- `connection_close` records mark normal closure.
+
+The `data` record boundary is the size returned by a TCP `Read`, **not** a guaranteed Modbus RTU frame boundary. TCP may split or combine serial frames. The capture therefore preserves the original byte sequence and read timing but deliberately does not assign request/response direction or claim that each record is one Modbus frame. The bridge is understood to expose both bus directions; direction and frame boundaries will be reconstructed during subsequent analysis. No Modbus requests or writes are transmitted by this application.
+
+Upload the generated `.jsonl` file(s) for analysis. Start with a few minutes of normal operation; a longer capture is useful if the RTC polls slowly. For write discovery, keep capture running, note the approximate UTC time, change one ordinary setting on the RTC display, wait for the display/heat pump to settle, and note the end time. Do not change installer, protection or safety parameters as part of this experiment.
+
+If the capture directory cannot be created or opened, the application logs the error and continues with the original telemetry path without raw capture. If a later capture write fails, telemetry decoding continues and the capture error is logged after the decoder returns.
