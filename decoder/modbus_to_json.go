@@ -13,7 +13,6 @@ import (
 	"heatpump/base"
 	"heatpump/domain"
 	"heatpump/domain/vitocal"
-	"heatpump/interpretation"
 	"heatpump/logger"
 	"heatpump/modbus"
 	"heatpump/registers"
@@ -57,7 +56,7 @@ type readRequest struct{ start, quantity uint16 }
 
 type recorder interface {
 	RecordCycle(time.Time, map[string]uint16, [][]byte) error
-	RecordHistorical(vitocal.HistoricalError, time.Time) error
+	RecordHistorical(vitocal.Error, time.Time) error
 }
 
 var database recorder
@@ -74,9 +73,8 @@ func Decode(c net.Conn) error {
 	parser := modbus.NewStreamParser(byte(base.VitocalModbusAddr))
 	pendingReads := make([]readRequest, 0, 8)
 	blocks := make(map[uint16]*registers.Block)
-	var historySelector uint16
-	var historySelectorKnown bool
-	vitocal := domain.Vitocal{RawRegisters: make(map[string]uint16), Registers: make(map[string]domain.RegisterValue)}
+	rawRegisters := make(map[string]uint16)
+	vitocal := domain.Vitocal{}
 	var lastPublish time.Time
 	var machineLog, statesLog, temperaturesLog, errorsLog string
 	var rawTemperatureLog string
@@ -112,17 +110,17 @@ func Decode(c net.Conn) error {
 						continue
 					}
 					blocks[start] = block
-					mergeBlock(&vitocal, block)
+					mergeBlock(rawRegisters, block)
 					if start == 980 && qty == 5 {
-						if event, ok := decodeHistoricalError(historySelector, historySelectorKnown, block.Values); ok {
+						if event, ok := decodeHistoricalError(block.Values); ok {
 							if database != nil {
 								if err := database.RecordHistorical(event, time.Now()); err != nil {
 									logger.Log.Error().Err(err).Msg("persist historical error")
 								}
 							}
-							vitocal.HistoricalErrors = appendHistoricalError(vitocal.HistoricalErrors, event)
-							logger.Log.Info().Msgf("historical error: selector=%d index=%d code=%d timestamp=%s raw=%v",
-								event.Selector, event.Index, event.Code, event.TimestampUTC.Format(time.RFC3339), event.Raw)
+							vitocal.Errors.Historical = &event
+							logger.Log.Info().Msgf("historical error: index=%d code=%d timestamp=%s unknown_1=%d",
+								event.Index, event.Code, event.TimestampUTC.Format(time.RFC3339), *event.Unknown1)
 						}
 					}
 					switch start {
@@ -144,29 +142,22 @@ func Decode(c net.Conn) error {
 					if haveCompleteCycle(blocks) {
 						vitocal.Timestamp = time.Now()
 						if database != nil {
-							if err := database.RecordCycle(vitocal.Timestamp, vitocal.RawRegisters, cycleFrames); err != nil {
+							if err := database.RecordCycle(vitocal.Timestamp, rawRegisters, cycleFrames); err != nil {
 								logger.Log.Error().Err(err).Msg("persist telemetry cycle")
 							}
 						}
 						if publishTelemetry(&vitocal, &lastPublish, machineLog, statesLog, temperaturesLog, errorsLog, rawTemperatureLog) {
 							// Clear only after the immutable payload has been accepted by the
 							// independent MQTT queue; the publisher owns broker retries.
-							vitocal.HistoricalErrors = nil
+							vitocal.Errors.Historical = nil
 						}
 						// The next set of four polling responses forms the next telemetry cycle.
 						blocks = make(map[uint16]*registers.Block)
 						cycleFrames = nil
-						vitocal.RawRegisters = make(map[string]uint16)
-						vitocal.Registers = make(map[string]domain.RegisterValue)
+						rawRegisters = make(map[string]uint16)
 					}
 				case modbus.FunctionWriteSingleRegister, modbus.FunctionWriteMultipleRegister:
 					if start, values, ok := frame.Write(); ok {
-						// The RTC selects historical-error entries by writing register 981.
-						// Support both FC06 and FC16 without transmitting anything.
-						if len(values) > 0 && start <= 981 && uint32(981) < uint32(start)+uint32(len(values)) {
-							historySelector = values[981-start]
-							historySelectorKnown = true
-						}
 						for i, value := range values {
 							logger.Log.Debug().Msgf("observed Modbus write FC%02X register=%d value=%d (0x%04X)", frame.Function, int(start)+i, value, value)
 						}
@@ -207,12 +198,9 @@ func haveCompleteCycle(blocks map[uint16]*registers.Block) bool {
 	return blocks[399] != nil && blocks[7214] != nil && blocks[480] != nil && blocks[970] != nil
 }
 
-func mergeBlock(v *domain.Vitocal, block *registers.Block) {
+func mergeBlock(rawRegisters map[string]uint16, block *registers.Block) {
 	for address, raw := range block.RawMap() {
-		v.RawRegisters[address] = raw
-	}
-	for address, interpreted := range interpretation.Interpret(block) {
-		v.Registers[address] = domain.RegisterValue{Name: interpreted.Name, Raw: interpreted.Raw, Value: interpreted.Value, Unit: interpreted.Unit, Confidence: interpreted.Confidence, Source: interpreted.Source}
+		rawRegisters[address] = raw
 	}
 }
 
@@ -230,7 +218,7 @@ func decodeTemperatures(v *domain.Vitocal, b *registers.Block) {
 		v.Temperatures.WaterOut = fmt.Sprintf("%.1f", n)
 	}
 	if n, ok := scaledSigned(b, 405); ok {
-		v.Temperatures.DHW = fmt.Sprintf("%.1f", n)
+		v.Temperatures.DomesticHotWater = fmt.Sprintf("%.1f", n)
 	}
 	if n, ok := scaledSigned(b, 428); ok {
 		v.Temperatures.External = fmt.Sprintf("%.1f", n)
@@ -350,11 +338,18 @@ func decodeMachine(v *domain.Vitocal, b *registers.Block) {
 }
 
 func decodeErrors(v *domain.Vitocal, b *registers.Block) {
-	v.Errors.Error1, _ = register(b, 970)
-	v.Errors.Error2, _ = register(b, 971)
-	v.Errors.Error3, _ = register(b, 972)
-	v.Errors.Error4, _ = register(b, 973)
-	v.Errors.Error5, _ = register(b, 974)
+	v.Errors.Active = nil
+	for slot := uint16(0); slot < 5; slot++ {
+		code, ok := register(b, 970+slot)
+		if !ok || code == 0 {
+			continue
+		}
+		if v.Errors.Active != nil {
+			logger.Log.Warn().Msg("multiple active-error registers are non-zero; MQTT Error.Active represents the first occupied slot")
+			continue
+		}
+		v.Errors.Active = &vitocal.Error{Index: slot + 1, Code: code, TimestampUTC: b.Timestamp.UTC()}
+	}
 }
 
 func temperatureLog(v *domain.Vitocal, b *registers.Block) (string, string) {
@@ -365,7 +360,7 @@ func temperatureLog(v *domain.Vitocal, b *registers.Block) (string, string) {
 	if n, ok := scaledSigned(b, 400); ok {
 		low = n
 	}
-	out := fmt.Sprintf("Temp: wtr_in=%.1f wtr_out=%.1f dhw=%s ext=%s cmp_in=%s cmp_out=%s - Press: suct=%.2f cond=%.2f", low, high, v.Temperatures.DHW, v.Temperatures.External, v.Temperatures.CompressorIn, v.Temperatures.CompressorOut, float64(v.PressureSuction)/100, float64(v.PressureCondensation)/100)
+	out := fmt.Sprintf("Temp: wtr_in=%.1f wtr_out=%.1f domestic_hot_water=%s ext=%s cmp_in=%s cmp_out=%s - Press: suct=%.2f cond=%.2f", low, high, v.Temperatures.DomesticHotWater, v.Temperatures.External, v.Temperatures.CompressorIn, v.Temperatures.CompressorOut, float64(v.PressureSuction)/100, float64(v.PressureCondensation)/100)
 	raw := ""
 	for i, x := range b.Values {
 		raw += fmt.Sprintf("%04x ", x)
@@ -397,34 +392,28 @@ func errorLog(b *registers.Block) string {
 	return s
 }
 
-// decodeHistoricalError interprets the experimentally observed five-word
-// record at register 980. Word 0 remains deliberately unnamed. The timestamp
-// is a high-word-first, unsigned 32-bit Unix value.
-func decodeHistoricalError(selector uint16, selectorKnown bool, values []uint16) (vitocal.HistoricalError, bool) {
+// decodeHistoricalError interprets the five-word record at register 980.
+// Word 0 is unknown_1; words 1 and 2 are index and code; words 3-4
+// form a high-word-first unsigned Unix timestamp.
+func decodeHistoricalError(values []uint16) (vitocal.Error, bool) {
 	if len(values) != 5 {
-		return vitocal.HistoricalError{}, false
+		return vitocal.Error{}, false
 	}
-	var raw [5]uint16
-	copy(raw[:], values)
+	unknown1 := values[0]
 	unixTimestamp := uint32(values[3])<<16 | uint32(values[4])
-	return vitocal.HistoricalError{
-		Selector: selector, SelectorKnown: selectorKnown,
-		Unknown: values[0], Index: values[1], Code: values[2],
-		TimestampUTC:  time.Unix(int64(unixTimestamp), 0).UTC(),
-		TimestampRaw:  [2]uint16{values[3], values[4]},
-		UnixTimestamp: unixTimestamp, Raw: raw,
+	return vitocal.Error{
+		Unknown1:     &unknown1,
+		Index:        values[1],
+		Code:         values[2],
+		TimestampUTC: time.Unix(int64(unixTimestamp), 0).UTC(),
 	}, true
 }
 
-// appendHistoricalError prevents repeated polling of the same selected record
-// from duplicating it in the pending MQTT payload.
-func appendHistoricalError(existing []vitocal.HistoricalError, event vitocal.HistoricalError) []vitocal.HistoricalError {
-	for _, old := range existing {
-		if old.Code == event.Code && old.UnixTimestamp == event.UnixTimestamp && old.Raw == event.Raw {
-			return existing
-		}
+func telemetryThrottleSeconds(v *domain.Vitocal) float64 {
+	if v.Status == domain.ON || v.PumpStatus == domain.ON || v.Errors.Active != nil {
+		return base.RunningThrottleSeconds
 	}
-	return append(existing, event)
+	return base.StandbyThrottleSeconds
 }
 
 func publishTelemetry(v *domain.Vitocal, last *time.Time, machine, states, temperatures, errors, raw string) bool {
@@ -433,14 +422,8 @@ func publishTelemetry(v *domain.Vitocal, last *time.Time, machine, states, tempe
 		logger.Log.Error().Err(err).Msg("failed to generate telemetry JSON")
 		return false
 	}
-	seconds := base.StandbyThrottleSeconds
-	if v.Status == domain.ON || v.PumpStatus == domain.ON {
-		seconds = base.RunningThrottleSeconds
-	}
-	if v.Errors.Error1 != 0 || v.Errors.Error2 != 0 || v.Errors.Error3 != 0 || v.Errors.Error4 != 0 || v.Errors.Error5 != 0 {
-		seconds = 0
-	}
-	if v.Timestamp.Sub(*last).Seconds() <= seconds {
+	seconds := telemetryThrottleSeconds(v)
+	if v.Timestamp.Sub(*last).Seconds() < seconds {
 		return false
 	}
 	logger.Log.Info().Msgf("%s - %s - %s - %s", machine, states, temperatures, errors)

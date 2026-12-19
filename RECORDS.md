@@ -107,11 +107,13 @@ X X X X  X X X X  X X X X  X X X X
 
 An FC03 response does not contain its starting register address. The passive decoder therefore pairs each observed FC03 request (start address + quantity) with its corresponding response. This is necessary to assign actual register addresses rather than relying solely on response length. If a request is missing, no register address is guessed from the response length; the response is logged and skipped at the interpreted-block stage.
 
-The `registers.Block` layer preserves every 16-bit word by address. The separate `interpretation` layer applies definitions from `registers/catalogue.go`. The MQTT payload's additive `raw_registers` and `registers` objects expose both raw and interpreted data. Unknown registers remain in `raw_registers`.
+The `registers.Block` layer preserves every 16-bit word by address. The separate `interpretation` layer applies definitions from `registers/catalogue.go` for diagnostic use. Raw register values and frames are persisted in SQLite; neither raw nor catalogue register maps are exposed in the MQTT payload.
 
 Known addresses in the polled 399–448 block include the documented temperatures 400, 401, 405, 422, 428, 433, 434, 435, 437, 438, 440, 443 and 447; pressures 406 and 414; and flow-rate register 444. Register 444's unit is not specified in the source table and is deliberately not guessed.
 
 The existing `compressor_hz` JSON field is intentionally unchanged: it is still an integer raw register value (e.g. 462), not a floating-point Hz value. Existing clients remain responsible for dividing it by 10.
+
+The temperature field for register 405 is `domestic_hot_water`. The MQTT error object contains nullable `active` and `historical` properties, both using the common `Error` structure. A historical error additionally includes `unknown_1` from word 0 of the historical record.
 
 ### Historical error records (experimental)
 
@@ -128,12 +130,10 @@ request identifies start address 980 and quantity 5.
 | 3–4 | Unsigned 32-bit Unix timestamp, high word first | 4 |
 
 This layout is experimentally observed on this controller; it is not part of
-the published register table. Each event in the additive MQTT field
-`historical_errors` includes the selector, whether the selector was observed,
-all decoded fields, UTC timestamp, timestamp words and all five original words.
-Repeated reads of the same selected record are deduplicated. Events are retained
-until a complete telemetry payload is successfully published to MQTT. Active
-error registers 970–974 continue to populate the existing `errors` object.
+the published register table. The MQTT `errors.historical` property uses the
+common `Error` structure: `index`, `code`, `timestamp_utc`, and `unknown_1`.
+Raw frames and register samples remain available in SQLite. Active error
+registers 970–974 populate `errors.active` with the first non-zero slot.
 
 ## Error persistence distinction
 

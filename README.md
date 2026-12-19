@@ -40,38 +40,42 @@ The data payload size for each type is its size less 5 bytes (1 byte for the add
 See RECORDS.md for MODBUS telemetry decoding 
 
 ### JSON telemetry data
-This service reads the modbus data stream from the heat pump and encodes it into data stream in json format that is publised to a mosquitto topic. When the heatpump is in standby, records sent to mosquitto are throttled down to one every X seconds (where X is a configurable value) to reduce network traffic.
 
-```
+The service publishes periodic MQTT snapshots. `STANDBY_THROTTLE_SECONDS`
+controls standby publication; `RUNNING_THROTTLE_SECONDS` applies while the
+machine is running **or whenever an active error is present**, including while
+the machine is otherwise in standby.
+
+The MQTT payload contains the interpreted telemetry fields only. Raw Modbus
+register values and the register catalogue are retained internally for SQLite
+recording and diagnostics; they are not included in the MQTT JSON.
+
+The temperature field for domestic hot water is `domestic_hot_water`. Errors
+use one common object shape for active and historical records:
+
+```json
 {
-    "timestamp":"2022-11-14T11:45:19.454544965+01:00",
-    "control_mode": 2,
-    "status":0,
-    "mode":1,
-    "compressor_required":false,
-    "compressor_status":0,
-    "compressor_hz":0,
-    "pump_status":0,
-    "pump_speed":0,
-    "fan_speed":0,
-    "temperatures":{
-        "water_in":"18.7",
-        "water_out":"17.9",
-        "external":"15.6",
-        "compressor_in":"17.0"
-        "compressor_out":"50.5"
-    },
-    "pressure_high":1189,
-    "pressure_low":1201,
-    "hours":17,
-    "errors":{
-        "error_1":0,
-        "error_2":0,
-        "error_3":0,
-        "error_4":0,
-        "error_5":0
-    }
+  "temperatures": {
+    "water_in": "18.7",
+    "water_out": "17.9",
+    "domestic_hot_water": "48.2",
+    "external": "15.6",
+    "compressor_in": "17.0",
+    "compressor_out": "50.5"
+  },
+  "errors": {
+    "active": null,
+    "historical": null
+  }
+}
 ```
+
+An active error has `index`, `code` and `timestamp_utc`; a historical error
+has those same fields plus `unknown_1`, which represents word 0 of the
+five-word historical record. The two error properties are JSON `null` when no
+corresponding error is present. The MQTT model represents at most one active
+and one historical error in a snapshot.
+
 #### Notes
 Repositories: github.com and local gitea
 
@@ -79,20 +83,17 @@ Repositories: github.com and local gitea
 
 ## Decoder architecture (current)
 
-The decoder now has two distinct data-decoding layers, preceded by RTU stream framing:
+The decoder separates Modbus transport, register interpretation and MQTT
+telemetry. `modbus` reconstructs CRC-validated RTU frames; `registers` maps
+responses to their requested addresses and retains raw words. Those raw words
+and frames are recorded in SQLite. They are deliberately not exposed through
+the MQTT `Vitocal` structure: MQTT contains only the defined telemetry fields.
 
-1. `modbus` reconstructs CRC-validated RTU frames from arbitrary TCP chunks. It supports the observed FC03 read requests/responses and FC06/FC16 register-write frames. The connection is passive: this service never transmits data.
-2. `registers` converts an FC03 response plus its matching request into a `Block`. A block stores the actual starting address, count, timestamp, original frame and every raw 16-bit word. Unknown registers are retained.
-3. `interpretation` applies the register catalogue in `registers/catalogue.go`. It handles signed versus unsigned values, scaling, units, confidence and source/provenance. Interpretations never modify the raw words.
+The `compressor_hz` JSON field remains an integer raw value. For example,
+`462` continues to mean 46.2 Hz; consumers remain responsible for dividing by
+10.
 
-The MQTT payload retains the existing telemetry fields. Two additive fields are included:
-
-- `raw_registers`: raw register values keyed by decimal Modbus address.
-- `registers`: documented interpretations, each including the raw word, interpreted value, unit, confidence and source.
-
-The existing `compressor_hz` JSON field deliberately remains an **integer raw value**. For example, `462` continues to mean 46.2 Hz; existing consumers can continue dividing by 10. It has not been changed to a floating-point JSON value.
-
-The `temperatures` object now also contains `dhw`, populated from register 405. Other documented temperature and flow registers present in the polled 399–448 block are exposed through `registers` without changing the existing fields.
+The temperature field for register 405 is `domestic_hot_water`.
 
 ### Register catalogue
 
@@ -134,13 +135,12 @@ FC06 requests and their Modbus RTU echo responses are byte-for-byte identical. B
 
 ### Historical errors
 
-Historical records are decoded separately from active error registers. The RTC's
-FC03 request for register 980 (quantity 5) identifies a historical record; writes
-to register 981 provide the selector when visible in the observed stream. The
-five-word format is experimental and documented in `RECORDS.md`. Events are
-published in the additive `historical_errors` JSON array and retained until a
-successful MQTT publish. No Modbus requests or writes are generated by this
-application.
+Historical records are decoded from the five-word response beginning at
+register 980. Word 0 is exposed as `unknown_1`, word 1 as `index`, word 2 as
+`code`, and words 3–4 as a high-word-first unsigned Unix timestamp. The
+historical error is published as `errors.historical` using the common `Error`
+shape. Selector and raw-word diagnostics are not part of the MQTT model; raw
+Modbus frames and register samples remain available in SQLite.
 
 ## SQLite history and SQL views
 

@@ -51,35 +51,23 @@ const (
 	WATER_PUMP_VENTING int = 2
 )
 
-type RegisterValue struct {
-	Name       string  `json:"name"`
-	Raw        uint16  `json:"raw"`
-	Value      float64 `json:"value"`
-	Unit       string  `json:"unit,omitempty"`
-	Confidence int     `json:"confidence"`
-	Source     string  `json:"source"`
-}
-
 type Vitocal struct {
-	Timestamp            time.Time                 `json:"timestamp"`
-	ControlMode          int                       `json:"control_mode"`
-	Status               int                       `json:"status"`
-	Mode                 int                       `json:"mode"`
-	Defrost              int                       `json:"defrost"`
-	CrankcaseHeater      int                       `json:"crankcase_heater"`
-	CompressorRequired   bool                      `json:"compressor_required"`
-	CompressorStatus     int                       `json:"compressor_status"`
-	CompressorThrust     int                       `json:"compressor_thrust"`
-	CompressorHz         int                       `json:"compressor_hz"`
-	PumpStatus           int                       `json:"pump_status"`
-	PumpSpeed            int                       `json:"pump_speed"`
-	FanSpeed             int                       `json:"fan_speed"`
-	Temperatures         vitocal.Temperatures      `json:"temperatures"`
-	PressureSuction      int                       `json:"pressure_suction"`
-	PressureCondensation int                       `json:"pressure_condensation"`
-	Hours                int                       `json:"hours"`
-	Errors               vitocal.Errors            `json:"errors"`
-	HistoricalErrors     []vitocal.HistoricalError `json:"historical_errors,omitempty"`
-	Registers            map[string]RegisterValue  `json:"registers,omitempty"`
-	RawRegisters         map[string]uint16         `json:"raw_registers,omitempty"`
+	Timestamp            time.Time            `json:"timestamp"`
+	ControlMode          int                  `json:"control_mode"`
+	Status               int                  `json:"status"`
+	Mode                 int                  `json:"mode"`
+	Defrost              int                  `json:"defrost"`
+	CrankcaseHeater      int                  `json:"crankcase_heater"`
+	CompressorRequired   bool                 `json:"compressor_required"`
+	CompressorStatus     int                  `json:"compressor_status"`
+	CompressorThrust     int                  `json:"compressor_thrust"`
+	CompressorHz         int                  `json:"compressor_hz"`
+	PumpStatus           int                  `json:"pump_status"`
+	PumpSpeed            int                  `json:"pump_speed"`
+	FanSpeed             int                  `json:"fan_speed"`
+	Temperatures         vitocal.Temperatures `json:"temperatures"`
+	PressureSuction      int                  `json:"pressure_suction"`
+	PressureCondensation int                  `json:"pressure_condensation"`
+	Hours                int                  `json:"hours"`
+	Errors               vitocal.Errors       `json:"errors"`
 }

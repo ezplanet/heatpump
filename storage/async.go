@@ -18,7 +18,7 @@ type cycleJob struct {
 	frames [][]byte
 }
 type historicalJob struct {
-	event vitocal.HistoricalError
+	event vitocal.Error
 	at    time.Time
 }
 
@@ -55,7 +55,7 @@ func (w *AsyncWriter) RecordCycle(at time.Time, raw map[string]uint16, frames []
 		return fmt.Errorf("SQLite queue full (%d pending); refusing to drop cycle", len(w.queue))
 	}
 }
-func (w *AsyncWriter) RecordHistorical(e vitocal.HistoricalError, at time.Time) error {
+func (w *AsyncWriter) RecordHistorical(e vitocal.Error, at time.Time) error {
 	j := historicalJob{event: e, at: at}
 	select {
 	case w.queue <- job{historical: &j}:

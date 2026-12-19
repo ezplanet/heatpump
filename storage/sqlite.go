@@ -246,24 +246,25 @@ func frameRange(f []byte) (any, any) {
 	return nil, nil
 }
 
-func (s *Store) RecordHistorical(e vitocal.HistoricalError, at time.Time) error {
-	raw := fmt.Sprintf("%d,%d,%d,%d,%d", e.Raw[0], e.Raw[1], e.Raw[2], e.Raw[3], e.Raw[4])
+func (s *Store) RecordHistorical(e vitocal.Error, at time.Time) error {
+	unixTimestamp := uint32(e.TimestampUTC.Unix())
+	timestampHigh := uint16(unixTimestamp >> 16)
+	timestampLow := uint16(unixTimestamp)
+	unknown1 := uint16(0)
+	if e.Unknown1 != nil {
+		unknown1 = *e.Unknown1
+	}
+	raw := fmt.Sprintf("%d,%d,%d,%d,%d", unknown1, e.Index, e.Code, timestampHigh, timestampLow)
 	var exists int
-	err := s.db.QueryRow(`SELECT 1 FROM historical_errors WHERE error_code=? AND unix_timestamp=? AND raw_words=? LIMIT 1`, e.Code, e.UnixTimestamp, raw).Scan(&exists)
+	err := s.db.QueryRow(`SELECT 1 FROM historical_errors WHERE error_code=? AND unix_timestamp=? AND raw_words=? LIMIT 1`, e.Code, unixTimestamp, raw).Scan(&exists)
 	if err == nil {
 		return nil
 	}
 	if err != sql.ErrNoRows {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT OR IGNORE INTO historical_errors(recorded_at_utc,selector,selector_known,record_index,error_code,unknown_word,event_timestamp_utc,unix_timestamp,timestamp_word_high,timestamp_word_low,raw_words) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, at.UTC().Format(time.RFC3339Nano), nullableSelector(e), boolInt(e.SelectorKnown), e.Index, e.Code, e.Unknown, e.TimestampUTC.Format(time.RFC3339), e.UnixTimestamp, e.TimestampRaw[0], e.TimestampRaw[1], raw)
+	_, err = s.db.Exec(`INSERT OR IGNORE INTO historical_errors(recorded_at_utc,selector,selector_known,record_index,error_code,unknown_word,event_timestamp_utc,unix_timestamp,timestamp_word_high,timestamp_word_low,raw_words) VALUES(?,NULL,0,?,?,?,?,?,?,?,?)`, at.UTC().Format(time.RFC3339Nano), e.Index, e.Code, unknown1, e.TimestampUTC.Format(time.RFC3339), unixTimestamp, timestampHigh, timestampLow, raw)
 	return err
-}
-func nullableSelector(e vitocal.HistoricalError) any {
-	if e.SelectorKnown {
-		return e.Selector
-	}
-	return nil
 }
 func boolInt(b bool) int {
 	if b {

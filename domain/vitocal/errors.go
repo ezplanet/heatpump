@@ -27,24 +27,18 @@ package vitocal
 
 import "time"
 
-// HistoricalError is one entry from the controller's experimentally observed
-// five-word record at register 980. Word 0 is retained but intentionally unnamed.
-type HistoricalError struct {
-	Selector      uint16    `json:"selector"`
-	SelectorKnown bool      `json:"selector_known"`
-	Unknown       uint16    `json:"unknown"`
-	Index         uint16    `json:"index"`
-	Code          uint16    `json:"code"`
-	TimestampUTC  time.Time `json:"timestamp_utc"`
-	TimestampRaw  [2]uint16 `json:"timestamp_raw"`
-	UnixTimestamp uint32    `json:"unix_timestamp"`
-	Raw           [5]uint16 `json:"raw"`
+// Error is the common MQTT representation for one active or historical error.
+// Unknown1 is present only for historical records (Modbus word 0).
+type Error struct {
+	Index        uint16    `json:"index"`
+	Code         uint16    `json:"code"`
+	TimestampUTC time.Time `json:"timestamp_utc"`
+	Unknown1     *uint16   `json:"unknown_1,omitempty"`
 }
 
+// Errors contains at most one active and one historical error in an MQTT
+// acquisition snapshot. A nil pointer is encoded as JSON null.
 type Errors struct {
-	Error1 uint16 `json:"error_1"`
-	Error2 uint16 `json:"error_2"`
-	Error3 uint16 `json:"error_3"`
-	Error4 uint16 `json:"error_4"`
-	Error5 uint16 `json:"error_5"`
+	Active     *Error `json:"active"`
+	Historical *Error `json:"historical"`
 }

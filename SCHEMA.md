@@ -133,16 +133,16 @@ Index: `ix_modbus_frames_time(observed_at_utc)`.
 
 ### `historical_errors`
 
-Decoded five-word records returned from register 980, with selector/index retained as diagnostic fields. `event_timestamp_utc` is the timestamp encoded by the heat pump; `recorded_at_utc` is when this monitor received the record.
+Decoded five-word records returned from register 980. `event_timestamp_utc` is the timestamp encoded by the heat pump; `recorded_at_utc` is when this monitor received the record. The current MQTT error model does not expose a selector. The legacy selector columns remain in the SQLite schema; new records are stored with `selector=NULL` and `selector_known=0`.
 
 | Column | Meaning |
 |---|---|
 | `event_id` | Integer primary key. |
 | `recorded_at_utc` | Capture time in UTC. |
-| `selector` / `selector_known` | Register 981 selector and whether it was observed. |
+| `selector` / `selector_known` | Legacy diagnostic columns; current decoder writes NULL / 0. |
 | `record_index` | Temporary history-list position; not a stable identity. |
 | `error_code` | Decoded error code. |
-| `unknown_word` | First word, meaning not yet established. |
+| `unknown_word` | First word (`unknown_1` in the MQTT model), meaning not yet established. |
 | `event_timestamp_utc` | Event time decoded from words 3–4. |
 | `unix_timestamp` | Raw unsigned 32-bit Unix timestamp. |
 | `timestamp_word_high`, `timestamp_word_low` | Original timestamp words. |

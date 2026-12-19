@@ -26,10 +26,10 @@
 package vitocal
 
 type Temperatures struct {
-	WaterIn       string `json:"water_in"`
-	WaterOut      string `json:"water_out"`
-	DHW           string `json:"dhw"`
-	External      string `json:"external"`
-	CompressorIn  string `json:"compressor_in"`
-	CompressorOut string `json:"compressor_out"`
+	WaterIn          string `json:"water_in"`
+	WaterOut         string `json:"water_out"`
+	DomesticHotWater string `json:"domestic_hot_water"`
+	External         string `json:"external"`
+	CompressorIn     string `json:"compressor_in"`
+	CompressorOut    string `json:"compressor_out"`
 }
