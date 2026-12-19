@@ -1,3 +1,30 @@
+<!--
+BSD 2-Clause License
+
+Copyright (c) 2026, Mauro Mozzarelli
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-->
+
 # Heat-pump database guide
 
 This document is the practical query guide for the SQLite database. For the
@@ -18,13 +45,13 @@ PRAGMA database_list;
 
 ## Which objects should I query?
 
-- Use `v_heatpump_telemetry` for the main per-cycle time series.
+- Use `v_heatpump_telemetry` for the main time series of cycles selected by the SQLite capture policy; it is not a row for every Modbus poll.
 - Use `v_heatpump_temperatures` or `v_heatpump_pressures` for narrower series.
 - Use `v_heatpump_status` for decoded state labels; retain the raw status
   words when validating an interpretation.
 - Use `v_heatpump_outputs` for fan/pump output and the unscaled flow register.
 - Use `v_heatpump_active_errors` for the five active-error slots on every
-  polling cycle, including zero readings.
+  stored cycle, including zero readings.
 - Use `v_heatpump_errors` for the heat pump's historical error records.
 - Use `v_heatpump_unknown_registers` to review addresses not yet included in
   the view's known-register list.

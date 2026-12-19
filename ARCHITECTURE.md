@@ -1,3 +1,30 @@
+<!--
+BSD 2-Clause License
+
+Copyright (c) 2026, Mauro Mozzarelli
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-->
+
 # Heat-pump monitor architecture
 
 ## Purpose and safety boundary
@@ -23,7 +50,8 @@ flowchart LR
         SMTPW[SMTP outbox worker]
         CLEAN[Daily Go retention timer<br/>first run after 24 hours]
         CAP --> SNAP
-        SNAP --> DBQ --> DBW
+        SNAP --> DBPOL[SQLite event / interval gate]
+        DBPOL --> DBQ --> DBW
         SNAP --> MQ --> PUB
         DBW --> OUT --> SMTPW
         CLEAN --> SQLITE
@@ -49,7 +77,32 @@ flowchart LR
 
 ## Data flow
 
-At each complete polling cycle, the decoder submits a copied register map and copied Modbus frames to the SQLite queue and a separately marshalled JSON payload to the MQTT queue when the publication throttle permits it. The SQLite and MQTT queues are independent. Historical-error records are submitted to the SQLite queue when decoded. The SQLite worker preserves FIFO order across cycles and historical events.
+At each complete four-block polling cycle, the decoder evaluates SQLite capture policy and MQTT publication policy independently. SQLite receives a copied register map and copied Modbus frames only when its sampling interval expires or a configured telemetry event is detected. MQTT receives a separately marshalled JSON payload when its own publication throttle permits it. Historical-error records are submitted to the SQLite queue as soon as decoded; a newly observed historical record also forces the next complete telemetry snapshot into SQLite. The SQLite worker preserves FIFO order across cycle and historical-event jobs.
+
+
+## SQLite telemetry capture policy
+
+Modbus polling and decoding continue at the existing acquisition frequency. Database sampling is evaluated only after a coherent cycle containing all four required telemetry blocks (399, 7214, 480 and 970) has been decoded. A saved cycle is always complete and includes its raw register map and observed Modbus frames; individual blocks are never written as partial telemetry cycles.
+
+The SQLite routine interval reuses the MQTT throttle settings, but the two decisions and queues are independent:
+
+- `RUNNING_THROTTLE_SECONDS` applies when machine status is `ON`, pump status is `ON`, or an active heat-pump error is present.
+- `STANDBY_THROTTLE_SECONDS` applies otherwise.
+- The example installation values are 1 second while active and 30 seconds in standby. If unset, the application defaults remain 1 and 60 seconds respectively.
+
+A complete snapshot is captured immediately when any of these changes is detected relative to the last snapshot successfully committed by SQLite:
+
+- `status`, `control_mode`, `mode`, `compressor_status`, `pump_status`, `defrost`, `compressor_thrust` or `crankcase_heater` changes;
+- any of the five active-error registers (970–974) changes, so an error appearing, changing or clearing in any slot is detected (the MQTT active-error projection still compares `index` and `code` and ignores observation-time changes);
+- a new historical heat-pump error record is received (the decoded historical record is also written to `historical_errors` independently);
+- any decoded temperature changes by at least 1.0 °C;
+- suction or condensation pressure changes by at least 1.0 bar.
+
+The analogue thresholds are evaluated against the last successfully committed baseline, not the preceding poll, so smaller changes accumulate. Temperature comparisons cover water in/out, domestic hot water, external, compressor in and compressor out. Pressure values are stored in hundredths of a bar, so the one-bar threshold is 100 raw units. Operating hours, compressor frequency, pump speed and fan speed do not independently trigger writes; they are included in routine snapshots. Active-error comparison ignores its observation timestamp and compares only `index` and `code`.
+
+A capture event also resets the routine sampling interval. A cycle that is not selected for capture is not buffered for later replay. Modbus communication failures, timeouts, exception responses and invalid/incomplete Modbus cycles may be logged diagnostically, but they do not trigger a telemetry write. Historical heat-pump errors at register 980 are a separate event type and do trigger the next complete snapshot.
+
+The decoder advances its comparison baseline only after the asynchronous SQLite worker confirms that the complete-cycle transaction committed. While one cycle write is outstanding, additional cycle writes are not queued. A failed enqueue or exhausted SQLite retry leaves the previous baseline unchanged; the next complete cycle can retry the pending event or overdue routine sample.
 
 ## MQTT snapshot and publication throttle
 
@@ -84,13 +137,13 @@ The queue APIs are non-blocking. If a queue is full, enqueue returns an explicit
 
 The five active-error slots are registers 970–974. Slot identity is one-based (1–5); error identity is `(slot, error_code)`.
 
-- Every completed polling cycle stores every raw register value in `register_samples`, including all five active-error registers (970–974) and their zero values. These raw samples are never suppressed.
+- Every stored complete cycle includes every raw register value in `register_samples`, including all five active-error registers (970–974) and their zero values. Raw samples are never selectively omitted from a stored cycle, although cycles that do not meet the SQLite capture policy are not stored.
 - The first non-zero observation in a slot opens an `active_error_events` interval, writes one `active` transition row in `active_error_samples`, and creates one `raised` notification-outbox row.
-- Further observations of the same code in the same slot remain present in `register_samples` and update the interval's last-seen timestamp and occurrence count. They do not create duplicate transition rows or alert emails.
-- When the slot first reports zero while an error is open, the zero is stored in `register_samples`, one `error_code=0, transition='cleared'` transition row is written, the interval is closed, and one `cleared` notification is queued. Further zero observations are still stored as raw register samples but create no additional event or email.
+- Further observations of the same code in the same slot, when part of a stored cycle, remain present in `register_samples` and update the interval's last-seen timestamp and occurrence count. They do not create duplicate transition rows or alert emails.
+- When the slot first reports zero while an error is open, the capture policy stores a complete cycle containing that zero in `register_samples`, one `error_code=0, transition='cleared'` transition row is written, the interval is closed, and one `cleared` notification is queued. Further zero observations in subsequently stored cycles remain present as raw register samples but create no additional event or email.
 - A different non-zero code in an occupied slot closes the previous interval, writes one zero/cleared transition marker for the old occurrence, queues its clearance email, and opens a new interval with a raised email. Both transitions use the observation timestamp of that poll.
 
-Every polling-cycle register sample and every error transition has a UTC timestamp. The email's timestamp is the observation time of the raised or cleared transition.
+Every stored-cycle register sample and every error transition has a UTC timestamp. The email's timestamp is the observation time of the raised or cleared transition.
 
 ## Historical error record
 

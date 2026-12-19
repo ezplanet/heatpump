@@ -1,4 +1,28 @@
-// BSD 2-Clause License. Copyright (c) 2023, Mauro Mozzarelli.
+//BSD 2-Clause License
+//
+//Copyright (c) 2026, Mauro Mozzarelli
+//
+//Redistribution and use in source and binary forms, with or without
+//modification, are permitted provided that the following conditions are met:
+//
+//1. Redistributions of source code must retain the above copyright notice, this
+//list of conditions and the following disclaimer.
+//
+//2. Redistributions in binary form must reproduce the above copyright notice,
+//this list of conditions and the following disclaimer in the documentation
+//and/or other materials provided with the distribution.
+//
+//THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+//AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+//IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+//DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+//FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+//DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+//SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+//CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+//OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+//OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 package decoder
 
 import (
@@ -55,7 +79,7 @@ var (
 type readRequest struct{ start, quantity uint16 }
 
 type recorder interface {
-	RecordCycle(time.Time, map[string]uint16, [][]byte) error
+	RecordCycle(time.Time, map[string]uint16, [][]byte, func(error)) error
 	RecordHistorical(vitocal.Error, time.Time) error
 }
 
@@ -76,6 +100,8 @@ func Decode(c net.Conn) error {
 	rawRegisters := make(map[string]uint16)
 	vitocal := domain.Vitocal{}
 	var lastPublish time.Time
+	var capture telemetryCapture
+	var lastHistoricalKey string
 	var machineLog, statesLog, temperaturesLog, errorsLog string
 	var rawTemperatureLog string
 	var cycleFrames [][]byte
@@ -113,6 +139,11 @@ func Decode(c net.Conn) error {
 					mergeBlock(rawRegisters, block)
 					if start == 980 && qty == 5 {
 						if event, ok := decodeHistoricalError(block.Values); ok {
+							key := fmt.Sprintf("%d/%d/%d", event.Index, event.Code, event.TimestampUTC.Unix())
+							if key != lastHistoricalKey {
+								capture.noteHistorical()
+								lastHistoricalKey = key
+							}
 							if database != nil {
 								if err := database.RecordHistorical(event, time.Now()); err != nil {
 									logger.Log.Error().Err(err).Msg("persist historical error")
@@ -141,9 +172,24 @@ func Decode(c net.Conn) error {
 					}
 					if haveCompleteCycle(blocks) {
 						vitocal.Timestamp = time.Now()
-						if database != nil {
-							if err := database.RecordCycle(vitocal.Timestamp, rawRegisters, cycleFrames); err != nil {
-								logger.Log.Error().Err(err).Msg("persist telemetry cycle")
+						if database != nil && capture.shouldRecord(&vitocal, rawRegisters, vitocal.Timestamp) {
+							historicalGeneration := capture.beginWrite()
+							snapshot := cloneTelemetry(vitocal)
+							rawSnapshot := make(map[string]uint16, len(rawRegisters))
+							for address, value := range rawRegisters {
+								rawSnapshot[address] = value
+							}
+							at := vitocal.Timestamp
+							if err := database.RecordCycle(at, rawRegisters, cycleFrames, func(writeErr error) {
+								if writeErr != nil {
+									capture.recordFailed()
+									logger.Log.Error().Err(writeErr).Msg("SQLite telemetry cycle failed after retries")
+									return
+								}
+								capture.markRecorded(&snapshot, rawSnapshot, at, historicalGeneration)
+							}); err != nil {
+								capture.recordFailed()
+								logger.Log.Error().Err(err).Msg("enqueue telemetry cycle for SQLite")
 							}
 						}
 						if publishTelemetry(&vitocal, &lastPublish, machineLog, statesLog, temperaturesLog, errorsLog, rawTemperatureLog) {
@@ -407,13 +453,6 @@ func decodeHistoricalError(values []uint16) (vitocal.Error, bool) {
 		Code:         values[2],
 		TimestampUTC: time.Unix(int64(unixTimestamp), 0).UTC(),
 	}, true
-}
-
-func telemetryThrottleSeconds(v *domain.Vitocal) float64 {
-	if v.Status == domain.ON || v.PumpStatus == domain.ON || v.Errors.Active != nil {
-		return base.RunningThrottleSeconds
-	}
-	return base.StandbyThrottleSeconds
 }
 
 func publishTelemetry(v *domain.Vitocal, last *time.Time, machine, states, temperatures, errors, raw string) bool {

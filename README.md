@@ -1,3 +1,30 @@
+<!--
+BSD 2-Clause License
+
+Copyright (c) 2026, Mauro Mozzarelli
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-->
+
 # Viessman Vitocal 100A, Rinnai Shimanto, Thermocold MEX Vsx, Maxa i-32V5 - Heatpump Telemetry
 
 ## Purpose
@@ -39,7 +66,11 @@ The data payload size for each type is its size less 5 bytes (1 byte for the add
 
 See RECORDS.md for MODBUS telemetry decoding 
 
-### JSON telemetry data
+### SQLite data capture
+
+SQLite sampling is independent of MQTT publication. The decoder continues polling at its normal rate but stores only complete four-block cycles, using `RUNNING_THROTTLE_SECONDS` while active and `STANDBY_THROTTLE_SECONDS` in standby. State/error transitions and analogue changes (1.0 °C for temperatures; 1.0 bar for suction/condensation pressure) trigger an immediate complete snapshot. Operating hours and speed/frequency fields are sampled by the routine interval, not used as event triggers. Modbus communication errors are diagnostic only and do not trigger telemetry capture. See [ARCHITECTURE.md](ARCHITECTURE.md#sqlite-telemetry-capture-policy) for the full policy.
+
+### MQTT JSON telemetry data
 
 The service publishes periodic MQTT snapshots. `STANDBY_THROTTLE_SECONDS`
 controls standby publication; `RUNNING_THROTTLE_SECONDS` applies while the
@@ -157,7 +188,7 @@ never replaced when the process restarts.
 
 Tables:
 
-- `poll_cycles`: one row for each complete four-block telemetry cycle, with a
+- `poll_cycles`: one row for each complete four-block telemetry cycle selected by the SQLite capture policy, with a
   single UTC RFC3339-nanosecond `timestamp_utc`.
 - `register_samples`: every raw register word in those blocks, keyed by its
   actual address. This is the authoritative record, including registers whose

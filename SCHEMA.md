@@ -1,3 +1,30 @@
+<!--
+BSD 2-Clause License
+
+Copyright (c) 2026, Mauro Mozzarelli
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-->
+
 # SQLite database schema and views
 
 The database is created automatically at startup. `HEATPUMP_DB` selects its path; the default is `heatpump.sqlite3`. SQLite runs in WAL mode, with foreign keys enabled, a 5-second busy timeout and one open connection. Timestamps are stored as UTC ISO-8601 text (RFC3339/RFC3339Nano).
@@ -93,7 +120,7 @@ flowchart TB
 
 ### `poll_cycles`
 
-One row per complete decoded polling cycle.
+One row per complete decoded polling cycle selected by the SQLite capture policy.
 
 | Column | Meaning |
 |---|---|
@@ -105,7 +132,7 @@ Index: `ix_poll_cycles_time(timestamp_utc)`.
 
 ### `register_samples`
 
-All raw unsigned 16-bit register values received for a completed polling cycle. This includes every address in the decoded blocks, unknown registers, and all values (including zero) from active-error registers 970–974. Primary key `(cycle_id,address)`; `cycle_id` references `poll_cycles` with cascade delete. This is the authoritative per-cycle register history.
+All raw unsigned 16-bit register values received in a stored completed polling cycle. This includes every address in the decoded blocks, unknown registers, and all values (including zero) from active-error registers 970–974. Primary key `(cycle_id,address)`; `cycle_id` references `poll_cycles` with cascade delete. This is the authoritative register history for captured cycles.
 
 | Column | Meaning |
 |---|---|
@@ -251,7 +278,7 @@ LIMIT 20;
 
 ### `v_heatpump_temperatures`
 
-**Grain:** one row per cycle. A projection of `v_heatpump_telemetry` containing
+**Grain:** one row per stored cycle. A projection of `v_heatpump_telemetry` containing
 `cycle_id`, `timestamp_utc`, `water_inlet_temperature_c`,
 `water_outlet_temperature_c`, `water_temperature_delta_c`,
 `dhw_temperature_c`, and `outdoor_temperature_c`. The `dhw_temperature_c`
@@ -262,14 +289,14 @@ value.
 
 ### `v_heatpump_pressures`
 
-**Grain:** one row per cycle. Columns are `cycle_id`, `timestamp_utc`,
+**Grain:** one row per stored cycle. Columns are `cycle_id`, `timestamp_utc`,
 `high_pressure_bar` (register 406 / 100), and `low_pressure_bar`
 (register 414 / 100). Both pressure values are currently calculated as
 unsigned raw values divided by 100.
 
 ### `v_heatpump_electrical`
 
-**Grain:** one row per cycle, produced by a `LEFT JOIN` from `poll_cycles` to
+**Grain:** one row per stored cycle, produced by a `LEFT JOIN` from `poll_cycles` to
 `register_samples`. Columns:
 
 | Column | Source | Conversion |
@@ -282,7 +309,7 @@ power, current, voltage, or electrical energy.
 
 ### `v_heatpump_outputs`
 
-**Grain:** one row per cycle. Columns:
+**Grain:** one row per stored cycle. Columns:
 
 | Column | Source | Conversion / meaning |
 |---|---:|---|
@@ -293,7 +320,7 @@ power, current, voltage, or electrical energy.
 
 ### `v_heatpump_status`
 
-**Grain:** one row per cycle. It presents selected status-register fields as
+**Grain:** one row per stored cycle. It presents selected status-register fields as
 text labels and also exposes the raw status words so that interpretations can
 be checked against the underlying values.
 
@@ -323,7 +350,7 @@ explicitly not interpreted by this view.
 
 ### `v_heatpump_active_errors`
 
-**Grain:** one row per cycle. Columns are `cycle_id`, `timestamp_utc`, and
+**Grain:** one row per stored cycle. Columns are `cycle_id`, `timestamp_utc`, and
 `error_1` … `error_5`, sourced directly from registers 970 … 974. Values are
 raw unsigned register values; zero observations are included. This is the
 per-cycle register history, not the deduplicated error-event history.
@@ -353,26 +380,26 @@ unsigned 16-bit value.
 
 | View | Grain | Intended use |
 |---|---|---|
-| `v_heatpump_telemetry` | One row per cycle | Main combined telemetry time series. |
-| `v_heatpump_temperatures` | One row per cycle | Temperature-only time series. |
-| `v_heatpump_pressures` | One row per cycle | Pressure-only time series. |
-| `v_heatpump_electrical` | One row per cycle | Compressor frequency. |
-| `v_heatpump_outputs` | One row per cycle | Fan/pump output and raw flow register. |
-| `v_heatpump_status` | One row per cycle | Interpreted operating states plus raw status words. |
-| `v_heatpump_active_errors` | One row per cycle | All five active-error slots, including zero values. |
+| `v_heatpump_telemetry` | One row per stored cycle | Main combined telemetry time series. |
+| `v_heatpump_temperatures` | One row per stored cycle | Temperature-only time series. |
+| `v_heatpump_pressures` | One row per stored cycle | Pressure-only time series. |
+| `v_heatpump_electrical` | One row per stored cycle | Compressor frequency. |
+| `v_heatpump_outputs` | One row per stored cycle | Fan/pump output and raw flow register. |
+| `v_heatpump_status` | One row per stored cycle | Interpreted operating states plus raw status words. |
+| `v_heatpump_active_errors` | One row per stored cycle | All five active-error slots, including zero values. |
 | `v_heatpump_errors` | One row per stored history record | Historical error records. |
 | `v_heatpump_unknown_registers` | One row per selected raw sample | Register discovery and review. |
 
 
 ## Operational notes
 
-- A complete cycle is inserted transactionally with every raw register sample (including zero-valued 970–974 registers) and its Modbus frames. Active-error transitions and outbox notifications are committed in the same transaction.
+- Each selected complete cycle is inserted transactionally with every raw register sample (including zero-valued 970–974 registers) and its Modbus frames. The SQLite capture policy is event-driven plus a routine interval; it does not store every Modbus polling cycle. Active-error transitions and outbox notifications are committed in the same transaction.
 - Historical records are inserted independently by the SQLite writer when register 980 is decoded. The writer deduplicates on error code, event Unix timestamp and all five raw words. Because the record index is word 1 and is included in `raw_words`, a changed record index changes the deduplication key.
 - Every raw register sample timestamp is the cycle completion/observation timestamp, not an inferred controller timestamp. The transition log uses that same timestamp.
 - Do not interpret the temporary historical `record_index` as a persistent event ID.
 - Schema creation uses `IF NOT EXISTS`; the application adds the new tables and indexes on startup. Existing databases retain their original table definitions. The content-based historical unique index is added without destructive migration.
 
-## Continuous-recording storage estimate
+## SQLite capture storage estimate
 
 A synthetic SQLite sizing run using the current table definitions and indexes measured approximately **3.76 KB per completed polling cycle** with:
 
@@ -380,17 +407,11 @@ A synthetic SQLite sizing run using the current table definitions and indexes me
 - approximately 12 Modbus frames per cycle, matching the prior capture's observed ratio (148,191 frames / 12,325 cycles);
 - the current `poll_cycles`, `register_samples` and `modbus_frames` tables and their indexes.
 
-The 15 December capture contained 12,325 complete cycles in approximately 2 hours 24 minutes. Extrapolating that observed rate gives approximately 123,250 cycles per day.
+The 15 December capture contained 12,325 complete cycles in approximately 2 hours 24 minutes, but that was an unthrottled acquisition capture and is not a valid estimate for the new event-driven database policy. With the new policy, the number of stored cycles depends on time spent active versus in standby, plus the number of state/error/analogue events. As a simple interval-only illustration, the routine interval alone yields about 86,400 cycles per day for continuous active operation (1-second interval) or about 2,880 for continuous standby (30-second interval). Event-triggered captures are additional. These are interval calculations, not measured daily counts.
 
-| Recording period | Estimated database size (decimal) | Approximate GiB |
-|---|---:|---:|
-| 1 day | 0.46 GB | 0.43 GiB |
-| 30 days | 13.9 GB | 12.95 GiB |
-| 365 days | 169 GB | 157.6 GiB |
+Using the synthetic size of approximately 3.76 KB per stored cycle, the interval-only estimates are approximately 325 MB/day for continuous active operation and 10.8 MB/day for continuous standby. Actual storage will vary with event frequency, frame counts and lengths, register-block composition, SQLite page utilisation, indexes, historical events and notification volume. WAL files can temporarily increase disk space between checkpoints. Allow at least 20–30% additional free space for operational headroom, WAL growth, backups and maintenance.
 
-These are planning estimates, not guarantees. They are based on a synthetic 20,000-cycle SQLite database (about 75.2 MB, or 3.76 KB/cycle) and the observed capture rate. Actual size will vary with frame counts and lengths, register-block composition, SQLite page utilisation, indexes, historical events and notification volume. WAL files can temporarily increase the disk space used between checkpoints. Allow at least 20–30% additional free space for operational headroom, WAL growth, backups and maintenance.
-
-At this recording rate, long-term retention will require a storage and retention strategy. Consider periodic database archiving or partitioned databases by month/year, and keep backups outside the live database filesystem. Do not delete raw Modbus data automatically without an explicit retention policy.
+Estimate a mixed operating profile using: `(active seconds / 1) + (standby seconds / 30) + event-triggered captures`, multiplied by approximately 3.76 KB per stored cycle. The routine interval count and event count must not double-count a single cycle that is both due and event-triggered.
 
 ## Automated retention and cleanup
 
@@ -400,7 +421,7 @@ The following `.env` settings control the policy (all values must be positive in
 
 | Setting | Default | Meaning |
 |---|---:|---|
-| `FULL_RAW_HISTORY_RETENTION_DAYS` | `30` | Keep every complete polling cycle and associated Modbus frames newer than this age. |
+| `FULL_RAW_HISTORY_RETENTION_DAYS` | `30` | Keep every captured complete polling cycle and its associated Modbus frames newer than this age. |
 | `OLDER_RUNNING_INTERVAL_MINUTES` | `5` | Beyond the full-detail period, keep one complete cycle per UTC time bucket while the compressor, circulation pump, or defrost is active. |
 | `OLDER_IDLE_INTERVAL_MINUTES` | `15` | Beyond the full-detail period, keep one complete cycle per UTC time bucket while none of those operating conditions is active. |
 

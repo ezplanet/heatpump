@@ -1,3 +1,28 @@
+//BSD 2-Clause License
+//
+//Copyright (c) 2026, Mauro Mozzarelli
+//
+//Redistribution and use in source and binary forms, with or without
+//modification, are permitted provided that the following conditions are met:
+//
+//1. Redistributions of source code must retain the above copyright notice, this
+//list of conditions and the following disclaimer.
+//
+//2. Redistributions in binary form must reproduce the above copyright notice,
+//this list of conditions and the following disclaimer in the documentation
+//and/or other materials provided with the distribution.
+//
+//THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+//AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+//IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+//DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+//FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+//DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+//SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+//CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+//OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+//OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 package storage
 
 import (
@@ -13,9 +38,10 @@ type job struct {
 	historical *historicalJob
 }
 type cycleJob struct {
-	at     time.Time
-	raw    map[string]uint16
-	frames [][]byte
+	at         time.Time
+	raw        map[string]uint16
+	frames     [][]byte
+	onComplete func(error)
 }
 type historicalJob struct {
 	event vitocal.Error
@@ -40,8 +66,8 @@ func NewAsyncWriter(store *Store, capacity int) *AsyncWriter {
 	go w.run()
 	return w
 }
-func (w *AsyncWriter) RecordCycle(at time.Time, raw map[string]uint16, frames [][]byte) error {
-	j := cycleJob{at: at, raw: make(map[string]uint16, len(raw)), frames: make([][]byte, len(frames))}
+func (w *AsyncWriter) RecordCycle(at time.Time, raw map[string]uint16, frames [][]byte, onComplete func(error)) error {
+	j := cycleJob{at: at, raw: make(map[string]uint16, len(raw)), frames: make([][]byte, len(frames)), onComplete: onComplete}
 	for k, v := range raw {
 		j.raw[k] = v
 	}
@@ -84,6 +110,9 @@ func (w *AsyncWriter) run() {
 		}
 		if err != nil {
 			fmt.Printf("FATAL SQLite job failed after retries: %v\n", err)
+		}
+		if j.cycle != nil && j.cycle.onComplete != nil {
+			j.cycle.onComplete(err)
 		}
 	}
 }
