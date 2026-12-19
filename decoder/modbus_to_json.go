@@ -444,9 +444,7 @@ func publishTelemetry(v *domain.Vitocal, last *time.Time, machine, states, tempe
 		return false
 	}
 	logger.Log.Info().Msgf("%s - %s - %s - %s", machine, states, temperatures, errors)
-	if base.RawLog {
-		logger.Log.Trace().Msg(raw)
-	}
+
 	if mqttEnqueue == nil {
 		logger.Log.Error().Msg("MQTT publisher is not configured")
 		return false

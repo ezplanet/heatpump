@@ -71,9 +71,6 @@ const (
 	baseSHMKey     string = "BASE_SHM"
 	baseSHMDefault string = "/dev/shm"
 
-	rawLogKey     string = "RAWLOG"
-	rawLogDefault bool   = false
-
 	fullRawRetentionDaysKey            string = "FULL_RAW_HISTORY_RETENTION_DAYS"
 	fullRawRetentionDaysDefault        int    = 30
 	olderRunningIntervalMinutesKey     string = "OLDER_RUNNING_INTERVAL_MINUTES"
@@ -95,7 +92,6 @@ var (
 	StandbyThrottleSeconds         float64
 	RunningThrottleSeconds         float64
 	BaseSHM                        string
-	RawLog                         bool
 	FullRawHistoryRetentionDays    int
 	OlderRunningIntervalMinutes    int
 	OlderIdleIntervalMinutes       int
@@ -187,19 +183,10 @@ func init() {
 		BaseSHM = BaseSHM + "/"
 	}
 
-	if len(os.Getenv(rawLogKey)) == 0 {
-		RawLog = rawLogDefault
-	} else {
-		RawLog, err = strconv.ParseBool(os.Getenv(rawLogKey))
-		if err != nil {
-			RawLog = rawLogDefault
-		}
-	}
 	FullRawHistoryRetentionDays = positiveIntEnv(fullRawRetentionDaysKey, fullRawRetentionDaysDefault)
 	OlderRunningIntervalMinutes = positiveIntEnv(olderRunningIntervalMinutesKey, olderRunningIntervalMinutesDefault)
 	OlderIdleIntervalMinutes = positiveIntEnv(olderIdleIntervalMinutesKey, olderIdleIntervalMinutesDefault)
 
-	log.Print("RAWLOG: ", RawLog)
 }
 
 func positiveIntEnv(key string, fallback int) int {

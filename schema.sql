@@ -2,102 +2,258 @@
 -- Generated from storage/sqlite.go. The application applies these statements at startup.
 -- Safe to execute repeatedly: all objects use IF NOT EXISTS.
 
-CREATE TABLE IF NOT EXISTS poll_cycles (cycle_id INTEGER PRIMARY KEY, timestamp_utc TEXT NOT NULL, complete INTEGER NOT NULL CHECK(complete IN (0,1)));
+CREATE TABLE IF NOT EXISTS poll_cycles
+(
+    cycle_id      INTEGER PRIMARY KEY,
+    timestamp_utc TEXT    NOT NULL,
+    complete      INTEGER NOT NULL CHECK (complete IN (0, 1))
+);
 
-CREATE INDEX IF NOT EXISTS ix_poll_cycles_time ON poll_cycles(timestamp_utc);
+CREATE INDEX IF NOT EXISTS ix_poll_cycles_time ON poll_cycles (timestamp_utc);
 
-CREATE TABLE IF NOT EXISTS register_samples (cycle_id INTEGER NOT NULL REFERENCES poll_cycles(cycle_id) ON DELETE CASCADE, address INTEGER NOT NULL, raw_value INTEGER NOT NULL CHECK(raw_value BETWEEN 0 AND 65535), PRIMARY KEY(cycle_id,address));
+CREATE TABLE IF NOT EXISTS register_samples
+(
+    cycle_id  INTEGER NOT NULL REFERENCES poll_cycles (cycle_id) ON DELETE CASCADE,
+    address   INTEGER NOT NULL,
+    raw_value INTEGER NOT NULL CHECK (raw_value BETWEEN 0 AND 65535),
+    PRIMARY KEY (cycle_id, address)
+);
 
-CREATE TABLE IF NOT EXISTS modbus_frames (frame_id INTEGER PRIMARY KEY, observed_at_utc TEXT NOT NULL, slave_id INTEGER NOT NULL, function_code INTEGER NOT NULL, direction TEXT NOT NULL, start_address INTEGER, register_count INTEGER, crc_valid INTEGER NOT NULL CHECK(crc_valid=1), raw_frame BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS modbus_frames
+(
+    frame_id        INTEGER PRIMARY KEY,
+    observed_at_utc TEXT    NOT NULL,
+    slave_id        INTEGER NOT NULL,
+    function_code   INTEGER NOT NULL,
+    direction       TEXT    NOT NULL,
+    start_address   INTEGER,
+    register_count  INTEGER,
+    crc_valid       INTEGER NOT NULL CHECK (crc_valid = 1),
+    raw_frame       BLOB    NOT NULL
+);
 
-CREATE INDEX IF NOT EXISTS ix_modbus_frames_time ON modbus_frames(observed_at_utc);
+CREATE INDEX IF NOT EXISTS ix_modbus_frames_time ON modbus_frames (observed_at_utc);
 
-CREATE TABLE IF NOT EXISTS historical_errors (event_id INTEGER PRIMARY KEY, recorded_at_utc TEXT NOT NULL, selector INTEGER, selector_known INTEGER NOT NULL, record_index INTEGER NOT NULL, error_code INTEGER NOT NULL, unknown_word INTEGER NOT NULL, event_timestamp_utc TEXT NOT NULL, unix_timestamp INTEGER NOT NULL, timestamp_word_high INTEGER NOT NULL, timestamp_word_low INTEGER NOT NULL, raw_words TEXT NOT NULL, UNIQUE(selector_known,selector,record_index,error_code,unix_timestamp));
+CREATE TABLE IF NOT EXISTS historical_errors
+(
+    event_id            INTEGER PRIMARY KEY,
+    recorded_at_utc     TEXT    NOT NULL,
+    selector            INTEGER,
+    selector_known      INTEGER NOT NULL,
+    record_index        INTEGER NOT NULL,
+    error_code          INTEGER NOT NULL,
+    unknown_word        INTEGER NOT NULL,
+    event_timestamp_utc TEXT    NOT NULL,
+    unix_timestamp      INTEGER NOT NULL,
+    timestamp_word_high INTEGER NOT NULL,
+    timestamp_word_low  INTEGER NOT NULL,
+    raw_words           TEXT    NOT NULL,
+    UNIQUE (selector_known, selector, record_index, error_code, unix_timestamp)
+);
 
-CREATE TABLE IF NOT EXISTS active_error_events (event_id INTEGER PRIMARY KEY, slot INTEGER NOT NULL, error_code INTEGER NOT NULL, first_seen_utc TEXT NOT NULL, last_seen_utc TEXT NOT NULL, cleared_utc TEXT, occurrence_count INTEGER NOT NULL DEFAULT 1, UNIQUE(slot,error_code,first_seen_utc));
+CREATE TABLE IF NOT EXISTS active_error_events
+(
+    event_id         INTEGER PRIMARY KEY,
+    slot             INTEGER NOT NULL,
+    error_code       INTEGER NOT NULL,
+    first_seen_utc   TEXT    NOT NULL,
+    last_seen_utc    TEXT    NOT NULL,
+    cleared_utc      TEXT,
+    occurrence_count INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (slot, error_code, first_seen_utc)
+);
 
-CREATE INDEX IF NOT EXISTS ix_active_error_open ON active_error_events(slot,error_code,cleared_utc);
+CREATE INDEX IF NOT EXISTS ix_active_error_open ON active_error_events (slot, error_code, cleared_utc);
 
 DROP VIEW IF EXISTS v_heatpump_telemetry;
-CREATE VIEW IF NOT EXISTS v_heatpump_telemetry AS SELECT p.cycle_id,p.timestamp_utc,p.complete,
- MAX(CASE WHEN r.address=400 THEN CAST(CASE WHEN r.raw_value>=32768 THEN r.raw_value-65536 ELSE r.raw_value END AS REAL)/10 END) AS water_inlet_temperature_c,
- MAX(CASE WHEN r.address=401 THEN CAST(CASE WHEN r.raw_value>=32768 THEN r.raw_value-65536 ELSE r.raw_value END AS REAL)/10 END) AS water_outlet_temperature_c,
- MAX(CASE WHEN r.address=401 THEN CAST(CASE WHEN r.raw_value>=32768 THEN r.raw_value-65536 ELSE r.raw_value END AS REAL)/10 END)-MAX(CASE WHEN r.address=400 THEN CAST(CASE WHEN r.raw_value>=32768 THEN r.raw_value-65536 ELSE r.raw_value END AS REAL)/10 END) AS water_temperature_delta_c,
- MAX(CASE WHEN r.address=405 THEN CAST(CASE WHEN r.raw_value>=32768 THEN r.raw_value-65536 ELSE r.raw_value END AS REAL)/10 END) AS dhw_temperature_c,
- MAX(CASE WHEN r.address=428 THEN CAST(CASE WHEN r.raw_value>=32768 THEN r.raw_value-65536 ELSE r.raw_value END AS REAL)/10 END) AS outdoor_temperature_c,
- MAX(CASE WHEN r.address=406 THEN r.raw_value/100.0 END) AS high_pressure_bar,
- MAX(CASE WHEN r.address=414 THEN r.raw_value/100.0 END) AS low_pressure_bar,
- MAX(CASE WHEN r.address=7219 THEN r.raw_value/10.0 END) AS compressor_frequency_hz,
- MAX(CASE WHEN r.address=7222 THEN r.raw_value END) AS operating_hours,
- MAX(CASE WHEN r.address=444 THEN r.raw_value END) AS flow_rate_raw,
- MAX(CASE WHEN r.address=970 THEN r.raw_value END) AS active_error_1,
- MAX(CASE WHEN r.address=971 THEN r.raw_value END) AS active_error_2,
- MAX(CASE WHEN r.address=972 THEN r.raw_value END) AS active_error_3,
- MAX(CASE WHEN r.address=973 THEN r.raw_value END) AS active_error_4,
- MAX(CASE WHEN r.address=974 THEN r.raw_value END) AS active_error_5
- FROM poll_cycles p LEFT JOIN register_samples r USING(cycle_id) GROUP BY p.cycle_id;
+CREATE VIEW IF NOT EXISTS v_heatpump_telemetry AS
+SELECT p.cycle_id,
+       p.timestamp_utc,
+       p.complete,
+       MAX(CASE
+               WHEN r.address = 400 THEN
+                   CAST(CASE WHEN r.raw_value >= 32768 THEN r.raw_value - 65536 ELSE r.raw_value END AS REAL) /
+                   10 END)                                                                                      AS water_inlet_temperature_c,
+       MAX(CASE
+               WHEN r.address = 401 THEN
+                   CAST(CASE WHEN r.raw_value >= 32768 THEN r.raw_value - 65536 ELSE r.raw_value END AS REAL) /
+                   10 END)                                                                                      AS water_outlet_temperature_c,
+       MAX(CASE
+               WHEN r.address = 401 THEN
+                   CAST(CASE WHEN r.raw_value >= 32768 THEN r.raw_value - 65536 ELSE r.raw_value END AS REAL) /
+                   10 END) - MAX(CASE
+                                     WHEN r.address = 400 THEN CAST(CASE
+                                                                        WHEN r.raw_value >= 32768
+                                                                            THEN r.raw_value - 65536
+                                                                        ELSE r.raw_value END AS REAL) /
+                                                               10 END)                                          AS water_temperature_delta_c,
+       MAX(CASE
+               WHEN r.address = 405 THEN
+                   CAST(CASE WHEN r.raw_value >= 32768 THEN r.raw_value - 65536 ELSE r.raw_value END AS REAL) /
+                   10 END)                                                                                      AS dhw_temperature_c,
+       MAX(CASE
+               WHEN r.address = 428 THEN
+                   CAST(CASE WHEN r.raw_value >= 32768 THEN r.raw_value - 65536 ELSE r.raw_value END AS REAL) /
+                   10 END)                                                                                      AS outdoor_temperature_c,
+       MAX(CASE WHEN r.address = 406 THEN r.raw_value / 100.0 END)                                              AS high_pressure_bar,
+       MAX(CASE WHEN r.address = 414 THEN r.raw_value / 100.0 END)                                              AS low_pressure_bar,
+       MAX(CASE WHEN r.address = 7219 THEN r.raw_value / 10.0 END)                                              AS compressor_frequency_hz,
+       MAX(CASE WHEN r.address = 7222 THEN r.raw_value END)                                                     AS operating_hours,
+       MAX(CASE WHEN r.address = 444 THEN r.raw_value END)                                                      AS flow_rate_raw,
+       MAX(CASE WHEN r.address = 970 THEN r.raw_value END)                                                      AS active_error_1,
+       MAX(CASE WHEN r.address = 971 THEN r.raw_value END)                                                      AS active_error_2,
+       MAX(CASE WHEN r.address = 972 THEN r.raw_value END)                                                      AS active_error_3,
+       MAX(CASE WHEN r.address = 973 THEN r.raw_value END)                                                      AS active_error_4,
+       MAX(CASE WHEN r.address = 974 THEN r.raw_value END)                                                      AS active_error_5
+FROM poll_cycles p
+         LEFT JOIN register_samples r USING (cycle_id)
+GROUP BY p.cycle_id;
 
-CREATE VIEW IF NOT EXISTS v_heatpump_temperatures AS SELECT cycle_id,timestamp_utc,water_inlet_temperature_c,water_outlet_temperature_c,water_temperature_delta_c,dhw_temperature_c,outdoor_temperature_c FROM v_heatpump_telemetry;
+CREATE VIEW IF NOT EXISTS v_heatpump_temperatures AS
+SELECT cycle_id,
+       timestamp_utc,
+       water_inlet_temperature_c,
+       water_outlet_temperature_c,
+       water_temperature_delta_c,
+       dhw_temperature_c,
+       outdoor_temperature_c
+FROM v_heatpump_telemetry;
 
-CREATE VIEW IF NOT EXISTS v_heatpump_pressures AS SELECT cycle_id,timestamp_utc,high_pressure_bar,low_pressure_bar FROM v_heatpump_telemetry;
+CREATE VIEW IF NOT EXISTS v_heatpump_pressures AS
+SELECT cycle_id, timestamp_utc, high_pressure_bar, low_pressure_bar
+FROM v_heatpump_telemetry;
 
-CREATE VIEW IF NOT EXISTS v_heatpump_electrical AS SELECT p.cycle_id,p.timestamp_utc,MAX(CASE WHEN r.address=7219 THEN r.raw_value/10.0 END) AS compressor_frequency_hz FROM poll_cycles p LEFT JOIN register_samples r USING(cycle_id) GROUP BY p.cycle_id;
+CREATE VIEW IF NOT EXISTS v_heatpump_electrical AS
+SELECT p.cycle_id,
+       p.timestamp_utc,
+       MAX(CASE WHEN r.address = 7219 THEN r.raw_value / 10.0 END) AS compressor_frequency_hz
+FROM poll_cycles p
+         LEFT JOIN register_samples r USING (cycle_id)
+GROUP BY p.cycle_id;
 
-CREATE VIEW IF NOT EXISTS v_heatpump_outputs AS SELECT p.cycle_id,p.timestamp_utc,MAX(CASE WHEN r.address=7000 THEN r.raw_value/10.0 END) AS fan_output_percent,MAX(CASE WHEN r.address=7001 THEN r.raw_value/10.0 END) AS circulation_pump_output_percent,MAX(CASE WHEN r.address=444 THEN r.raw_value END) AS flow_rate_raw FROM poll_cycles p LEFT JOIN register_samples r USING(cycle_id) GROUP BY p.cycle_id;
+CREATE VIEW IF NOT EXISTS v_heatpump_outputs AS
+SELECT p.cycle_id,
+       p.timestamp_utc,
+       MAX(CASE WHEN r.address = 7000 THEN r.raw_value / 10.0 END) AS fan_output_percent,
+       MAX(CASE WHEN r.address = 7001 THEN r.raw_value / 10.0 END) AS circulation_pump_output_percent,
+       MAX(CASE WHEN r.address = 444 THEN r.raw_value END)         AS flow_rate_raw
+FROM poll_cycles p
+         LEFT JOIN register_samples r USING (cycle_id)
+GROUP BY p.cycle_id;
 
 DROP VIEW IF EXISTS v_heatpump_status;
 CREATE VIEW v_heatpump_status AS
-SELECT p.cycle_id, p.timestamp_utc,
- CASE WHEN MAX(CASE WHEN r.address=7214 THEN r.raw_value END) IS NULL THEN 'UNKNOWN' WHEN ((MAX(CASE WHEN r.address=7214 THEN r.raw_value END) >> 8) & 2)=0 THEN 'ON' ELSE 'OFF' END AS heat_pump_state,
- CASE WHEN MAX(CASE WHEN r.address=7214 THEN r.raw_value END) IS NULL THEN 'UNKNOWN' WHEN (((MAX(CASE WHEN r.address=7214 THEN r.raw_value END) >> 8) & 16)<>0) THEN 'YES' ELSE 'NO' END AS compressor_demand,
- CASE
-   WHEN MAX(CASE WHEN r.address=7214 THEN r.raw_value END) IS NULL THEN 'UNKNOWN'
-   WHEN (((MAX(CASE WHEN r.address=7214 THEN r.raw_value END) >> 8) & 48)=48) THEN 'STARTING'
-   WHEN (((MAX(CASE WHEN r.address=7214 THEN r.raw_value END) >> 8) & 80)=80) THEN 'ACTIVE'
-   ELSE 'INACTIVE'
- END AS defrost_state,
- CASE (MAX(CASE WHEN r.address=7214 THEN r.raw_value END) & 255)
-   WHEN 0 THEN 'OFF' WHEN 1 THEN 'AUTO_COOL' WHEN 2 THEN 'AUTO_HEAT' ELSE 'UNKNOWN'
- END AS control_mode,
- CASE ((MAX(CASE WHEN r.address=7216 THEN r.raw_value END) >> 8) & 255)
-   WHEN 64 THEN 'HEAT' WHEN 128 THEN 'COOL' ELSE 'UNKNOWN'
- END AS operating_mode,
- MAX(CASE WHEN r.address=7222 THEN r.raw_value END) AS operating_hours,
- MAX(CASE WHEN r.address=7219 THEN r.raw_value/10.0 END) AS compressor_frequency_hz,
- MAX(CASE WHEN r.address=7220 THEN r.raw_value END) AS fan_output_raw,
- MAX(CASE WHEN r.address=7221 THEN r.raw_value END) AS circulation_pump_output_raw,
- CASE WHEN MAX(CASE WHEN r.address=480 THEN r.raw_value END) IS NULL THEN 'UNKNOWN' WHEN ((MAX(CASE WHEN r.address=480 THEN r.raw_value END) >> 8) & 1)<>0 THEN 'RUNNING' ELSE 'NOT RUNNING' END AS compressor_actual_state,
- CASE WHEN MAX(CASE WHEN r.address=480 THEN r.raw_value END) IS NULL THEN 'UNKNOWN' WHEN ((MAX(CASE WHEN r.address=480 THEN r.raw_value END) >> 8) & 128)<>0 THEN 'ON' ELSE 'OFF' END AS crankcase_heater_state,
- CASE
-   WHEN MAX(CASE WHEN r.address=482 THEN r.raw_value END) IS NULL THEN 'UNKNOWN'
-   WHEN (MAX(CASE WHEN r.address=482 THEN r.raw_value END) & 1536)=1536 THEN 'ON'
-   WHEN (MAX(CASE WHEN r.address=482 THEN r.raw_value END) & 512)=512 THEN 'VENTING'
-   ELSE 'OFF'
- END AS circulation_pump_state,
- MAX(CASE WHEN r.address=7214 THEN r.raw_value END) AS status_word_7214_raw,
- MAX(CASE WHEN r.address=7215 THEN r.raw_value END) AS status_word_7215_uninterpreted_raw,
- MAX(CASE WHEN r.address=7216 THEN r.raw_value END) AS status_word_7216_raw
-FROM poll_cycles p LEFT JOIN register_samples r USING(cycle_id)
+SELECT p.cycle_id,
+       p.timestamp_utc,
+       CASE
+           WHEN MAX(CASE WHEN r.address = 7214 THEN r.raw_value END) IS NULL THEN 'UNKNOWN'
+           WHEN ((MAX(CASE WHEN r.address = 7214 THEN r.raw_value END) >> 8) & 2) = 0 THEN 'ON'
+           ELSE 'OFF' END                                          AS heat_pump_state,
+       CASE
+           WHEN MAX(CASE WHEN r.address = 7214 THEN r.raw_value END) IS NULL THEN 'UNKNOWN'
+           WHEN (((MAX(CASE WHEN r.address = 7214 THEN r.raw_value END) >> 8) & 16) <> 0) THEN 'YES'
+           ELSE 'NO' END                                           AS compressor_demand,
+       CASE
+           WHEN MAX(CASE WHEN r.address = 7214 THEN r.raw_value END) IS NULL THEN 'UNKNOWN'
+           WHEN (((MAX(CASE WHEN r.address = 7214 THEN r.raw_value END) >> 8) & 48) = 48) THEN 'STARTING'
+           WHEN (((MAX(CASE WHEN r.address = 7214 THEN r.raw_value END) >> 8) & 80) = 80) THEN 'ACTIVE'
+           ELSE 'INACTIVE'
+           END                                                     AS defrost_state,
+       CASE (MAX(CASE WHEN r.address = 7214 THEN r.raw_value END) & 255)
+           WHEN 0 THEN 'OFF'
+           WHEN 1 THEN 'AUTO_COOL'
+           WHEN 2 THEN 'AUTO_HEAT'
+           ELSE 'UNKNOWN'
+           END                                                     AS control_mode,
+       CASE ((MAX(CASE WHEN r.address = 7216 THEN r.raw_value END) >> 8) & 255)
+           WHEN 64 THEN 'HEAT'
+           WHEN 128 THEN 'COOL'
+           ELSE 'UNKNOWN'
+           END                                                     AS operating_mode,
+       MAX(CASE WHEN r.address = 7222 THEN r.raw_value END)        AS operating_hours,
+       MAX(CASE WHEN r.address = 7219 THEN r.raw_value / 10.0 END) AS compressor_frequency_hz,
+       MAX(CASE WHEN r.address = 7220 THEN r.raw_value END)        AS fan_output_raw,
+       MAX(CASE WHEN r.address = 7221 THEN r.raw_value END)        AS circulation_pump_output_raw,
+       CASE
+           WHEN MAX(CASE WHEN r.address = 480 THEN r.raw_value END) IS NULL THEN 'UNKNOWN'
+           WHEN ((MAX(CASE WHEN r.address = 480 THEN r.raw_value END) >> 8) & 1) <> 0 THEN 'RUNNING'
+           ELSE 'NOT RUNNING' END                                  AS compressor_actual_state,
+       CASE
+           WHEN MAX(CASE WHEN r.address = 480 THEN r.raw_value END) IS NULL THEN 'UNKNOWN'
+           WHEN ((MAX(CASE WHEN r.address = 480 THEN r.raw_value END) >> 8) & 128) <> 0 THEN 'ON'
+           ELSE 'OFF' END                                          AS crankcase_heater_state,
+       CASE
+           WHEN MAX(CASE WHEN r.address = 482 THEN r.raw_value END) IS NULL THEN 'UNKNOWN'
+           WHEN (MAX(CASE WHEN r.address = 482 THEN r.raw_value END) & 1536) = 1536 THEN 'ON'
+           WHEN (MAX(CASE WHEN r.address = 482 THEN r.raw_value END) & 512) = 512 THEN 'VENTING'
+           ELSE 'OFF'
+           END                                                     AS circulation_pump_state,
+       MAX(CASE WHEN r.address = 7214 THEN r.raw_value END)        AS status_word_7214_raw,
+       MAX(CASE WHEN r.address = 7215 THEN r.raw_value END)        AS status_word_7215_uninterpreted_raw,
+       MAX(CASE WHEN r.address = 7216 THEN r.raw_value END)        AS status_word_7216_raw
+FROM poll_cycles p
+         LEFT JOIN register_samples r USING (cycle_id)
 GROUP BY p.cycle_id;
 
-CREATE VIEW IF NOT EXISTS v_heatpump_active_errors AS SELECT p.cycle_id,p.timestamp_utc,MAX(CASE WHEN r.address=970 THEN r.raw_value END) error_1,MAX(CASE WHEN r.address=971 THEN r.raw_value END) error_2,MAX(CASE WHEN r.address=972 THEN r.raw_value END) error_3,MAX(CASE WHEN r.address=973 THEN r.raw_value END) error_4,MAX(CASE WHEN r.address=974 THEN r.raw_value END) error_5 FROM poll_cycles p LEFT JOIN register_samples r ON r.cycle_id=p.cycle_id AND r.address BETWEEN 970 AND 974 GROUP BY p.cycle_id;
+CREATE VIEW IF NOT EXISTS v_heatpump_active_errors AS
+SELECT p.cycle_id,
+       p.timestamp_utc,
+       MAX(CASE WHEN r.address = 970 THEN r.raw_value END) error_1,
+       MAX(CASE WHEN r.address = 971 THEN r.raw_value END) error_2,
+       MAX(CASE WHEN r.address = 972 THEN r.raw_value END) error_3,
+       MAX(CASE WHEN r.address = 973 THEN r.raw_value END) error_4,
+       MAX(CASE WHEN r.address = 974 THEN r.raw_value END) error_5
+FROM poll_cycles p
+         LEFT JOIN register_samples r ON r.cycle_id = p.cycle_id AND r.address BETWEEN 970 AND 974
+GROUP BY p.cycle_id;
 
-CREATE VIEW IF NOT EXISTS v_heatpump_errors AS SELECT * FROM historical_errors;
+CREATE VIEW IF NOT EXISTS v_heatpump_errors AS
+SELECT *
+FROM historical_errors;
 
-CREATE VIEW IF NOT EXISTS v_heatpump_unknown_registers AS SELECT r.cycle_id,p.timestamp_utc,r.address,r.raw_value FROM register_samples r JOIN poll_cycles p USING(cycle_id) WHERE r.address NOT IN (253,254,305,400,401,405,406,414,422,428,433,434,435,437,438,440,443,444,447,480,481,482,950,951,952,953,954,955,956,970,971,972,973,974,1002,7000,7001,7214,7215,7216,7219,7220,7221,7222);
+CREATE VIEW IF NOT EXISTS v_heatpump_unknown_registers AS
+SELECT r.cycle_id, p.timestamp_utc, r.address, r.raw_value
+FROM register_samples r
+         JOIN poll_cycles p USING (cycle_id)
+WHERE r.address NOT IN
+      (253, 254, 305, 400, 401, 405, 406, 414, 422, 428, 433, 434, 435, 437, 438, 440, 443, 444, 447, 480, 481, 482,
+       950, 951, 952, 953, 954, 955, 956, 970, 971, 972, 973, 974, 1002, 7000, 7001, 7214, 7215, 7216, 7219, 7220, 7221,
+       7222);
 
 -- Active-error observations and durable email delivery outbox.
-CREATE INDEX IF NOT EXISTS ix_historical_error_identity ON historical_errors(error_code,unix_timestamp,raw_words);
-CREATE TABLE IF NOT EXISTS active_error_samples (sample_id INTEGER PRIMARY KEY, timestamp_utc TEXT NOT NULL, slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 5), error_code INTEGER NOT NULL CHECK(error_code>=0), transition TEXT NOT NULL CHECK(transition IN ('active','cleared')));
-CREATE INDEX IF NOT EXISTS ix_active_error_samples_time ON active_error_samples(timestamp_utc,slot);
-CREATE TABLE IF NOT EXISTS notification_outbox (notification_id INTEGER PRIMARY KEY, created_at_utc TEXT NOT NULL, slot INTEGER NOT NULL, error_code INTEGER NOT NULL, event_type TEXT NOT NULL CHECK(event_type IN ('raised','cleared')), error_timestamp_utc TEXT NOT NULL, sent_at_utc TEXT, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT);
-CREATE INDEX IF NOT EXISTS ix_notification_outbox_pending ON notification_outbox(sent_at_utc,notification_id);
+CREATE INDEX IF NOT EXISTS ix_historical_error_identity ON historical_errors (error_code, unix_timestamp, raw_words);
+CREATE TABLE IF NOT EXISTS active_error_samples
+(
+    sample_id     INTEGER PRIMARY KEY,
+    timestamp_utc TEXT    NOT NULL,
+    slot          INTEGER NOT NULL CHECK (slot BETWEEN 1 AND 5),
+    error_code    INTEGER NOT NULL CHECK (error_code >= 0),
+    transition    TEXT    NOT NULL CHECK (transition IN ('active', 'cleared'))
+);
+CREATE INDEX IF NOT EXISTS ix_active_error_samples_time ON active_error_samples (timestamp_utc, slot);
+CREATE TABLE IF NOT EXISTS notification_outbox
+(
+    notification_id     INTEGER PRIMARY KEY,
+    created_at_utc      TEXT    NOT NULL,
+    slot                INTEGER NOT NULL,
+    error_code          INTEGER NOT NULL,
+    event_type          TEXT    NOT NULL CHECK (event_type IN ('raised', 'cleared')),
+    error_timestamp_utc TEXT    NOT NULL,
+    sent_at_utc         TEXT,
+    attempts            INTEGER NOT NULL DEFAULT 0,
+    last_error          TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_notification_outbox_pending ON notification_outbox (sent_at_utc, notification_id);
 
 DROP VIEW IF EXISTS v_heatpump_active_errors;
-CREATE VIEW v_heatpump_active_errors AS SELECT p.cycle_id,p.timestamp_utc,
- MAX(CASE WHEN r.address=970 THEN r.raw_value END) AS error_1,
- MAX(CASE WHEN r.address=971 THEN r.raw_value END) AS error_2,
- MAX(CASE WHEN r.address=972 THEN r.raw_value END) AS error_3,
- MAX(CASE WHEN r.address=973 THEN r.raw_value END) AS error_4,
- MAX(CASE WHEN r.address=974 THEN r.raw_value END) AS error_5
- FROM poll_cycles p LEFT JOIN register_samples r ON r.cycle_id=p.cycle_id AND r.address BETWEEN 970 AND 974 GROUP BY p.cycle_id;
+CREATE VIEW v_heatpump_active_errors AS
+SELECT p.cycle_id,
+       p.timestamp_utc,
+       MAX(CASE WHEN r.address = 970 THEN r.raw_value END) AS error_1,
+       MAX(CASE WHEN r.address = 971 THEN r.raw_value END) AS error_2,
+       MAX(CASE WHEN r.address = 972 THEN r.raw_value END) AS error_3,
+       MAX(CASE WHEN r.address = 973 THEN r.raw_value END) AS error_4,
+       MAX(CASE WHEN r.address = 974 THEN r.raw_value END) AS error_5
+FROM poll_cycles p
+         LEFT JOIN register_samples r ON r.cycle_id = p.cycle_id AND r.address BETWEEN 970 AND 974
+GROUP BY p.cycle_id;
