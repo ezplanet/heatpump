@@ -1,418 +1,492 @@
-//BSD 2-Clause License
-//
-//Copyright (c) 2023, Mauro Mozzarelli
-//
-//Redistribution and use in source and binary forms, with or without
-//modification, are permitted provided that the following conditions are met:
-//
-//1. Redistributions of source code must retain the above copyright notice, this
-//list of conditions and the following disclaimer.
-//
-//2. Redistributions in binary form must reproduce the above copyright notice,
-//this list of conditions and the following disclaimer in the documentation
-//and/or other materials provided with the distribution.
-//
-//THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-//AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-//IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-//DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-//FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-//DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-//SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-//CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-//OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-//OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
+// BSD 2-Clause License. Copyright (c) 2023, Mauro Mozzarelli.
 package decoder
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
+	"strconv"
 	"time"
 
 	"heatpump/base"
 	"heatpump/domain"
+	"heatpump/domain/vitocal"
+	"heatpump/interpretation"
 	"heatpump/logger"
-	"heatpump/mqtt"
+	"heatpump/modbus"
+	"heatpump/registers"
 )
 
 const (
-	MODBUS_READ  uint8 = 0x03
-	ERRORS       uint8 = 0x08
-	TEMPERATURES uint8 = 0x04
-	STATES       uint8 = 0x02
-	MACHINE      uint8 = 0x01
-	COMPLETE     uint8 = 0x0F
-
-	OFF byte = 0x00
-	ON  byte = 0x01
-
-	//MACHINE
-	// byte 1
-	CRANKCASE_HEATER byte = 0x80
-	// byte 2
-	COMPRESSOR_STARTING byte = 0x01
-	COMPRESSOR_RUNNING  byte = 0x04
-	COMPRESSOR_THRUST   byte = 0x08
-	CIRCULATION_PUMP_ON byte = 0x40
-	// byte 7 and 8
-	COMPRESSOR_ACTIVE        uint16 = 0x8000
-	CIRCULATION_PUMP_ACTIVE  uint16 = 0x0600
-	CIRCULATION_PUMP_VENTING uint16 = 0x0200
-
-	//STATUS
-	// byte 3
+	OFF                        byte = 0x00
+	ON                         byte = 0x01
+	CRANKCASE_HEATER           byte = 0x80
+	COMPRESSOR_STARTING        byte = 0x01
+	COMPRESSOR_RUNNING         byte = 0x04
+	COMPRESSOR_THRUST          byte = 0x08
 	STATUS_STANDBY             byte = 0x02
 	STATUS_COMPRESSOR_REQUIRED byte = 0x10
 	STATUS_DEFROST_STARTING    byte = 0x30
 	STATUS_DEFROST_ACTIVE      byte = 0x50
+	VITOCAL_OFF                byte = 0x00
+	VITOCAL_AUTO_COOL          byte = 0x01
+	VITOCAL_AUTO_HEAT          byte = 0x02
+	HEAT                       byte = 0x40
+	COOL                       byte = 0x80
 
-	// byte 4
-	VITOCAL_OFF       byte = 0x00
-	VITOCAL_AUTO_COOL byte = 0x01
-	VITOCAL_AUTO_HEAT byte = 0x02
-
-	// byte 7
-	HEAT        byte = 0x40
-	COOL        byte = 0x80
-	COOL_MANUAL byte = 0xc0
-
-	// BASE
-	VITOCAL_POWERED       string = "VitocalPowered"
-	VITOCAL_PUMP_ON       string = "VitocalPumpOn"
-	VITOCAL_STATUS_ON     string = "VitocalStatusOn"
-	VITOCAL_COMPRESSOR_ON string = "VitocalCompressorOn"
-	VITOCAL_MODE_COOL     string = "VitocalModeCool"
-	VITOCAL_DEFROST       string = "VitocalDefrost"
+	VITOCAL_POWERED       = "VitocalPowered"
+	VITOCAL_PUMP_ON       = "VitocalPumpOn"
+	VITOCAL_STATUS_ON     = "VitocalStatusOn"
+	VITOCAL_COMPRESSOR_ON = "VitocalCompressorOn"
+	VITOCAL_MODE_COOL     = "VitocalModeCool"
+	VITOCAL_DEFROST       = "VitocalDefrost"
 )
 
 var (
-	vitocalPowered    uint8 = 0xFF
-	vitocalPump       uint8 = 0xFF
-	vitocalStatus     uint8 = 0xFF
-	vitocalCompressor uint8 = 0xFF
-	vitocalModeCool   uint8 = 0xFF
-	vitocalDefrost    uint8 = 0xFF
+	vitocalPowered    uint8 = 0xff
+	vitocalPump       uint8 = 0xff
+	vitocalStatus     uint8 = 0xff
+	vitocalCompressor uint8 = 0xff
+	vitocalModeCool   uint8 = 0xff
+	vitocalDefrost    uint8 = 0xff
 )
 
+type readRequest struct{ start, quantity uint16 }
+
+type recorder interface {
+	RecordCycle(time.Time, map[string]uint16, [][]byte) error
+	RecordHistorical(vitocal.HistoricalError, time.Time) error
+}
+
+var database recorder
+var mqttEnqueue func(string, bool, string) error
+
+// SetStore attaches an asynchronous recorder; it never performs SQLite I/O here.
+func SetStore(s recorder)                                       { database = s }
+func SetMQTTPublisher(enqueue func(string, bool, string) error) { mqttEnqueue = enqueue }
+
+// Decode passively consumes the RTC/heat-pump RTU byte stream. It never writes
+// to the TCP connection. TCP read boundaries are not treated as Modbus frames.
 func Decode(c net.Conn) error {
 	defer c.Close()
-
-	var lastTime time.Time
-	var buf = []byte{}
-	var template uint8 = 0
-	var temperatures string
-	var states string
-	var machine string
-	var errors string
-	var raw_temperatures string
-	var vitocal domain.Vitocal
+	parser := modbus.NewStreamParser(byte(base.VitocalModbusAddr))
+	pendingReads := make([]readRequest, 0, 8)
+	blocks := make(map[uint16]*registers.Block)
+	var historySelector uint16
+	var historySelectorKnown bool
+	vitocal := domain.Vitocal{RawRegisters: make(map[string]uint16), Registers: make(map[string]domain.RegisterValue)}
+	var lastPublish time.Time
+	var machineLog, statesLog, temperaturesLog, errorsLog string
+	var rawTemperatureLog string
+	var cycleFrames [][]byte
 
 	for {
-		buf = make([]byte, 256)
-		c.SetReadDeadline(time.Now().Add(15 * time.Second))
-		size, err := c.Read(buf)
-		if err != nil {
-			// If we have a connection, but there is no data stream then we assume that the heatpump is not powered
-			if os.IsTimeout(err) {
-				if vitocalPowered >= 1 {
-					cmd := exec.Command("/bin/rm", "-f", base.BaseSHM+VITOCAL_POWERED,
-						base.BaseSHM+VITOCAL_STATUS_ON, base.BaseSHM+VITOCAL_PUMP_ON, base.BaseSHM+VITOCAL_COMPRESSOR_ON,
-						base.BaseSHM+VITOCAL_MODE_COOL, base.BaseSHM+VITOCAL_DEFROST)
-					err := cmd.Run()
-					if err != nil {
-						logger.Log.Error().Msgf("error removing vitocal state files: %s\n", err)
-					} else {
-						vitocalPowered = OFF
-						vitocalStatus = OFF
-						vitocalCompressor = OFF
-						vitocalPump = OFF
-						vitocalModeCool = OFF
+		buf := make([]byte, 4096)
+		_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
+		n, err := c.Read(buf)
+		if n > 0 {
+			vitocalPowered = setVitocalStateOn(vitocalPowered, VITOCAL_POWERED)
+			for _, frame := range parser.Feed(buf[:n]) {
+				cycleFrames = append(cycleFrames, append([]byte(nil), frame.Raw...))
+				switch frame.Function {
+				case modbus.FunctionReadHoldingRegisters:
+					if start, qty, ok := frame.ReadRequest(); ok {
+						pendingReads = append(pendingReads, readRequest{start, qty})
+						logger.Log.Trace().Msgf("FC03 request start=%d quantity=%d", start, qty)
+						continue
 					}
-				}
-				continue
-			}
-			if err != io.EOF {
-				logger.Log.Error().Msgf("error reading MODBUS stream", err)
-				return err
-			}
-		}
-
-		// We can read the data stream therefore the heatpump is powered
-		vitocalPowered = setVitocalStateOn(vitocalPowered, VITOCAL_POWERED)
-
-		// Filter by known responses and CRC CHECK
-		// If the third byte (buf[2]) is equal record length less 5 then this is likely a response
-		if size > 2 && int(buf[2]) == (size-5) && int(buf[0]) == base.VitocalModbusAddr && uint8(buf[1]) == MODBUS_READ {
-			checksum := crc16(buf, size)
-			if checksum[0] != buf[size-2] || checksum[1] != buf[size-1] {
-				logger.Log.Warn().Msgf("CRC ERROR decoding data stream: [%d, %02x, %04x, %02x, %02x, %v]", size, buf[2], checksum, buf[size-2], buf[size-1], buf)
-				continue
-			}
-			//fmt.Println(size, buf[2], checksum, buf[size-2], buf[size-1], buf)
-
-			// TEMPERATURES and PRESSURES - Address 0x018f
-			if size == 105 && buf[2] == 100 && (template&TEMPERATURES) == 0 {
-				dataSize := int(buf[2])
-				value := getValues(buf, dataSize)
-				temperatureWaterIn := float32(int16(value[1])) / 10
-				temperatureWaterOut := float32(int16(value[2])) / 10
-				temperatureExternal := float32(int16(value[29])) / 10
-				temperatureCompIn := float32(int16(value[23])) / 10
-				temperatureCompOut := float32(int16(value[34])) / 10
-				suctionPressure := float32(value[15]) / 100
-				condensationPressure := float32(value[7]) / 100
-				vitocal.Temperatures.WaterIn = fmt.Sprintf("%.1f", temperatureWaterIn)
-				vitocal.Temperatures.WaterOut = fmt.Sprintf("%.1f", temperatureWaterOut)
-				vitocal.Temperatures.External = fmt.Sprintf("%.1f", temperatureExternal)
-				vitocal.Temperatures.CompressorIn = fmt.Sprintf("%.1f", temperatureCompIn)
-				vitocal.Temperatures.CompressorOut = fmt.Sprintf("%.1f", temperatureCompOut)
-				vitocal.PressureCondensation = int(value[7])
-				vitocal.PressureSuction = int(value[15])
-				temperatures = fmt.Sprintf("Temp: wtr_in=%.1f wtr_out=%.1f ext=%.1f cmp_in=%.1f cmp_out=%.1f - Press: suct=%.2f cond=%.2f",
-					temperatureWaterIn, temperatureWaterOut, temperatureExternal, temperatureCompIn, temperatureCompOut,
-					suctionPressure, condensationPressure)
-
-				if base.RawLog {
-					raw_temperatures = ""
-					for i := 0; i < len(value)-2; i++ {
-						raw_temperatures = fmt.Sprintf("%s%04x ", raw_temperatures, value[i])
+					if !frame.IsReadResponse() {
+						continue
 					}
-				}
-				template |= TEMPERATURES
-			}
-
-			// STATES - Address 0x1c2e - Size 11
-			if size == 27 && buf[2] == 22 && (template&STATES) == 0 {
-				dataSize := int(buf[2])
-				value := getValues(buf, dataSize)
-				// if bit 2 = 0 standby otherwise on
-				if buf[3]&STATUS_STANDBY == 0 {
-					vitocal.Status = domain.ON
-					vitocalStatus = setVitocalStateOn(vitocalStatus, VITOCAL_STATUS_ON)
-				} else {
-					vitocal.Status = domain.OFF
-					vitocalStatus = setVitocalStateOff(vitocalStatus, VITOCAL_STATUS_ON)
-				}
-				if buf[3]&STATUS_COMPRESSOR_REQUIRED == STATUS_COMPRESSOR_REQUIRED {
-					vitocal.CompressorRequired = true
-					vitocalCompressor = setVitocalStateOn(vitocalCompressor, VITOCAL_COMPRESSOR_ON)
-				} else {
-					vitocal.CompressorRequired = false
-					vitocalCompressor = setVitocalStateOff(vitocalCompressor, VITOCAL_COMPRESSOR_ON)
-				}
-
-				// DEFROST
-				if buf[3]&STATUS_DEFROST_STARTING == STATUS_DEFROST_STARTING {
-					vitocal.Defrost = domain.DEFROST_STARTING
-					vitocalDefrost = setVitocalStateOn(vitocalDefrost, VITOCAL_DEFROST)
-				} else if buf[3]&STATUS_DEFROST_ACTIVE == STATUS_DEFROST_ACTIVE {
-					vitocal.Defrost = domain.DEFROST_ACTIVE
-					vitocalDefrost = setVitocalStateOn(vitocalDefrost, VITOCAL_DEFROST)
-				} else {
-					vitocal.Defrost = domain.DEFROST_INACTIVE
-					vitocalDefrost = setVitocalStateOff(vitocalDefrost, VITOCAL_DEFROST)
-				}
-
-				// ToDo CONTROL_MODE_HEAT and CONTROL_MODE_COOL have same value, need to manage difference in app
-				switch buf[4] {
-				case VITOCAL_OFF:
-					vitocal.ControlMode = domain.CONTROL_MODE_OFF
-				case VITOCAL_AUTO_COOL:
-					vitocal.ControlMode = domain.CONTROL_MODE_COOL
-				case VITOCAL_AUTO_HEAT:
-					vitocal.ControlMode = domain.CONTROL_MODE_HEAT
-				}
-				switch buf[7] {
-				case HEAT:
-					vitocal.Mode = domain.MODE_HEAT
-					vitocalModeCool = setVitocalStateOff(vitocalModeCool, VITOCAL_MODE_COOL)
-				case COOL:
-					vitocal.Mode = domain.MODE_COOL
-					vitocalModeCool = setVitocalStateOn(vitocalModeCool, VITOCAL_MODE_COOL)
-				}
-				vitocal.CompressorHz = int(value[5])
-				vitocal.FanSpeed = int(value[6])
-				vitocal.PumpSpeed = int(value[7])
-				vitocal.Hours = int(value[8])
-				states = fmt.Sprintf("%04x %04x %04x", value[0], value[1], value[2])
-				for i := 3; i < len(value)-2; i++ {
-					states = fmt.Sprintf("%s %5d ", states, value[i])
-				}
-				states = fmt.Sprintf("%s %04x %04x", states, value[9], value[10])
-				template |= STATES
-			}
-
-			// MACHINE - Address 0x01e0 - Size  3
-			if size == 11 && buf[2] == 6 && (template&MACHINE) == 0 {
-				dataSize := int(buf[2])
-				value := getValues(buf, dataSize)
-
-				if buf[3]&ON == 0 {
-					if vitocal.CompressorRequired {
-						if buf[4]&COMPRESSOR_STARTING == COMPRESSOR_STARTING {
-							vitocal.CompressorStatus = domain.STARTING2
-						} else {
-							vitocal.CompressorStatus = domain.STARTING
+					qty := uint16(frame.Data[0] / 2)
+					start, found := takeReadRequest(&pendingReads, qty)
+					if !found {
+						logger.Log.Debug().Msgf("FC03 response (%d registers) has no matching request; retaining frame only: %s", qty, frame)
+						continue
+					}
+					block, blockErr := registers.FromRead(start, frame, time.Now())
+					if blockErr != nil {
+						logger.Log.Warn().Err(blockErr).Msg("cannot decode register block")
+						continue
+					}
+					blocks[start] = block
+					mergeBlock(&vitocal, block)
+					if start == 980 && qty == 5 {
+						if event, ok := decodeHistoricalError(historySelector, historySelectorKnown, block.Values); ok {
+							if database != nil {
+								if err := database.RecordHistorical(event, time.Now()); err != nil {
+									logger.Log.Error().Err(err).Msg("persist historical error")
+								}
+							}
+							vitocal.HistoricalErrors = appendHistoricalError(vitocal.HistoricalErrors, event)
+							logger.Log.Info().Msgf("historical error: selector=%d index=%d code=%d timestamp=%s raw=%v",
+								event.Selector, event.Index, event.Code, event.TimestampUTC.Format(time.RFC3339), event.Raw)
+						}
+					}
+					switch start {
+					case 399:
+						decodeTemperatures(&vitocal, block)
+						temperaturesLog, rawTemperatureLog = temperatureLog(&vitocal, block)
+					case 7214:
+						decodeStates(&vitocal, block)
+						statesLog = stateLog(block)
+					case 480:
+						decodeMachine(&vitocal, block)
+						machineLog = machineLogText(block)
+					case 970:
+						decodeErrors(&vitocal, block)
+						errorsLog = errorLog(block)
+					default:
+						logger.Log.Trace().Msgf("decoded additional FC03 block start=%d count=%d", block.Start, block.Count)
+					}
+					if haveCompleteCycle(blocks) {
+						vitocal.Timestamp = time.Now()
+						if database != nil {
+							if err := database.RecordCycle(vitocal.Timestamp, vitocal.RawRegisters, cycleFrames); err != nil {
+								logger.Log.Error().Err(err).Msg("persist telemetry cycle")
+							}
+						}
+						if publishTelemetry(&vitocal, &lastPublish, machineLog, statesLog, temperaturesLog, errorsLog, rawTemperatureLog) {
+							// Clear only after the immutable payload has been accepted by the
+							// independent MQTT queue; the publisher owns broker retries.
+							vitocal.HistoricalErrors = nil
+						}
+						// The next set of four polling responses forms the next telemetry cycle.
+						blocks = make(map[uint16]*registers.Block)
+						cycleFrames = nil
+						vitocal.RawRegisters = make(map[string]uint16)
+						vitocal.Registers = make(map[string]domain.RegisterValue)
+					}
+				case modbus.FunctionWriteSingleRegister, modbus.FunctionWriteMultipleRegister:
+					if start, values, ok := frame.Write(); ok {
+						// The RTC selects historical-error entries by writing register 981.
+						// Support both FC06 and FC16 without transmitting anything.
+						if len(values) > 0 && start <= 981 && uint32(981) < uint32(start)+uint32(len(values)) {
+							historySelector = values[981-start]
+							historySelectorKnown = true
+						}
+						for i, value := range values {
+							logger.Log.Info().Msgf("observed Modbus write FC%02X register=%d value=%d (0x%04X)", frame.Function, int(start)+i, value, value)
 						}
 					} else {
-						vitocal.CompressorStatus = domain.OFF
-					}
-				} else {
-					if buf[3]&OFF == 0 {
-						vitocal.CompressorStatus = domain.ON
+						logger.Log.Trace().Msgf("observed write frame: %s", frame)
 					}
 				}
-				if buf[3]&CRANKCASE_HEATER == CRANKCASE_HEATER {
-					vitocal.CrankcaseHeater = domain.ON
-				} else {
-					vitocal.CrankcaseHeater = domain.OFF
-				}
-				if buf[4]&COMPRESSOR_THRUST == COMPRESSOR_THRUST {
-					vitocal.CompressorThrust = domain.ON
-				} else {
-					vitocal.CompressorThrust = domain.OFF
-				}
-				if value[2]&CIRCULATION_PUMP_ACTIVE == CIRCULATION_PUMP_ACTIVE {
-					vitocal.PumpStatus = domain.ON
-					vitocalPump = setVitocalStateOn(vitocalPump, VITOCAL_PUMP_ON)
-				} else {
-					if value[2]&CIRCULATION_PUMP_VENTING == CIRCULATION_PUMP_VENTING {
-						vitocal.PumpStatus = domain.WATER_PUMP_VENTING
-						vitocalPump = setVitocalStateOn(vitocalPump, VITOCAL_PUMP_ON)
-					} else {
-						vitocal.PumpStatus = domain.OFF
-						vitocalPump = setVitocalStateOff(vitocalPump, VITOCAL_PUMP_ON)
-					}
-				}
-				for i := 0; i < len(value); i++ {
-					machine = fmt.Sprintf("%s %04x", machine, value[i])
-				}
-				template |= MACHINE
-			}
-
-			// ERRORS - Address 0x03ca - Size  5
-			if size == 15 && buf[2] == 10 && (template&ERRORS) == 0 {
-				dataSize := int(buf[2])
-				value := getValues(buf, dataSize)
-				for i := 0; i < len(value); i++ {
-					errors = fmt.Sprintf("%s %d", errors, value[i])
-				}
-				vitocal.Errors.Error1 = value[0]
-				vitocal.Errors.Error2 = value[1]
-				vitocal.Errors.Error3 = value[2]
-				vitocal.Errors.Error4 = value[3]
-				vitocal.Errors.Error5 = value[4]
-				template |= ERRORS
 			}
 		}
-
-		// When all the records have been received, the TEMPLATE is complete, therefore we can send a message with
-		// the heatpump telemetry payload
-		if (template & COMPLETE) == COMPLETE {
-			vitocal.Timestamp = time.Now()
-			linearJSON, err := json.Marshal(vitocal)
-			if err != nil {
-				logger.Log.Fatal().Msg("failed to generate JSON")
-			} else {
-				// Throttle messages at different intervals when the heat pump is running or on stand by
-				// to contain real time network traffic destined to web and phone apps.
-				// Message throttling is disabled in case the payload contains errors.
-				var standbySeconds float64
-				if vitocal.Errors.Error1 != 0 || vitocal.Errors.Error2 != 0 || vitocal.Errors.Error3 != 0 ||
-					vitocal.Errors.Error4 != 0 || vitocal.Errors.Error5 != 0 {
-					// No throttling in case of errors
-					standbySeconds = 0
-				} else {
-					if vitocal.Status == domain.ON || vitocal.PumpStatus == domain.ON {
-						standbySeconds = base.RunningThrottleSeconds
-					} else {
-						standbySeconds = base.StandbyThrottleSeconds
-					}
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				if vitocalPowered != OFF {
+					removeStateFiles()
+					vitocalPowered, vitocalStatus, vitocalCompressor, vitocalPump, vitocalModeCool, vitocalDefrost = OFF, OFF, OFF, OFF, OFF, OFF
 				}
-				// Throttle down to 1 message every standbySeconds
-				if vitocal.Timestamp.Sub(lastTime).Seconds() > standbySeconds {
-					logger.Log.Info().Msgf("%s - %s - %s -%s", machine, states, temperatures, errors)
-					if base.RawLog {
-						logger.Log.Trace().Msg(raw_temperatures)
-					}
-					err := mqtt.Publish(base.MqttTopic, false, string(linearJSON))
-					if err != nil {
-						logger.Log.Error().Msgf("error sending data to MQTT server: %s", err.Error())
-					}
-					lastTime = vitocal.Timestamp
-				}
+				continue
 			}
-			template = 0
-			machine = ""
-			states = ""
-			temperatures = ""
-			errors = ""
+			if err == io.EOF {
+				return io.EOF
+			}
+			return fmt.Errorf("reading Modbus TCP stream: %w", err)
 		}
 	}
-	return fmt.Errorf("modbus data stream reading interrupted")
+}
+
+func takeReadRequest(queue *[]readRequest, quantity uint16) (uint16, bool) {
+	// Modbus RTU is request/response serial here: correlate strictly with the
+	// oldest outstanding request. Never infer a register address from length.
+	if len(*queue) == 0 || (*queue)[0].quantity != quantity {
+		return 0, false
+	}
+	request := (*queue)[0]
+	*queue = (*queue)[1:]
+	return request.start, true
+}
+
+func haveCompleteCycle(blocks map[uint16]*registers.Block) bool {
+	return blocks[399] != nil && blocks[7214] != nil && blocks[480] != nil && blocks[970] != nil
+}
+
+func mergeBlock(v *domain.Vitocal, block *registers.Block) {
+	for address, raw := range block.RawMap() {
+		v.RawRegisters[address] = raw
+	}
+	for address, interpreted := range interpretation.Interpret(block) {
+		v.Registers[address] = domain.RegisterValue{Name: interpreted.Name, Raw: interpreted.Raw, Value: interpreted.Value, Unit: interpreted.Unit, Confidence: interpreted.Confidence, Source: interpreted.Source}
+	}
+}
+
+func register(block *registers.Block, address uint16) (uint16, bool) { return block.Get(address) }
+func scaledSigned(block *registers.Block, address uint16) (float64, bool) {
+	raw, ok := register(block, address)
+	return float64(int16(raw)) / 10, ok
+}
+
+func decodeTemperatures(v *domain.Vitocal, b *registers.Block) {
+	if n, ok := scaledSigned(b, 400); ok {
+		v.Temperatures.WaterIn = fmt.Sprintf("%.1f", n)
+	}
+	if n, ok := scaledSigned(b, 401); ok {
+		v.Temperatures.WaterOut = fmt.Sprintf("%.1f", n)
+	}
+	if n, ok := scaledSigned(b, 405); ok {
+		v.Temperatures.DHW = fmt.Sprintf("%.1f", n)
+	}
+	if n, ok := scaledSigned(b, 428); ok {
+		v.Temperatures.External = fmt.Sprintf("%.1f", n)
+	}
+	if n, ok := scaledSigned(b, 422); ok {
+		v.Temperatures.CompressorIn = fmt.Sprintf("%.1f", n)
+	}
+	if n, ok := scaledSigned(b, 433); ok {
+		v.Temperatures.CompressorOut = fmt.Sprintf("%.1f", n)
+	}
+	if raw, ok := register(b, 406); ok {
+		v.PressureCondensation = int(raw)
+	}
+	if raw, ok := register(b, 414); ok {
+		v.PressureSuction = int(raw)
+	}
+}
+
+func decodeStates(v *domain.Vitocal, b *registers.Block) {
+	word0, _ := register(b, 7214)
+	word2, _ := register(b, 7216)
+	first, second := byte(word0>>8), byte(word0)
+	if first&STATUS_STANDBY == 0 {
+		v.Status = domain.ON
+		vitocalStatus = setVitocalStateOn(vitocalStatus, VITOCAL_STATUS_ON)
+	} else {
+		v.Status = domain.OFF
+		vitocalStatus = setVitocalStateOff(vitocalStatus, VITOCAL_STATUS_ON)
+	}
+	if first&STATUS_COMPRESSOR_REQUIRED == STATUS_COMPRESSOR_REQUIRED {
+		v.CompressorRequired = true
+		vitocalCompressor = setVitocalStateOn(vitocalCompressor, VITOCAL_COMPRESSOR_ON)
+	} else {
+		v.CompressorRequired = false
+		vitocalCompressor = setVitocalStateOff(vitocalCompressor, VITOCAL_COMPRESSOR_ON)
+	}
+	if first&STATUS_DEFROST_STARTING == STATUS_DEFROST_STARTING {
+		v.Defrost = domain.DEFROST_STARTING
+		vitocalDefrost = setVitocalStateOn(vitocalDefrost, VITOCAL_DEFROST)
+	} else if first&STATUS_DEFROST_ACTIVE == STATUS_DEFROST_ACTIVE {
+		v.Defrost = domain.DEFROST_ACTIVE
+		vitocalDefrost = setVitocalStateOn(vitocalDefrost, VITOCAL_DEFROST)
+	} else {
+		v.Defrost = domain.DEFROST_INACTIVE
+		vitocalDefrost = setVitocalStateOff(vitocalDefrost, VITOCAL_DEFROST)
+	}
+	switch second {
+	case VITOCAL_OFF:
+		v.ControlMode = domain.CONTROL_MODE_OFF
+	case VITOCAL_AUTO_COOL:
+		v.ControlMode = domain.CONTROL_MODE_COOL
+	case VITOCAL_AUTO_HEAT:
+		v.ControlMode = domain.CONTROL_MODE_HEAT
+	}
+	modeByte := byte(word2 >> 8)
+	switch modeByte {
+	case HEAT:
+		v.Mode = domain.MODE_HEAT
+		vitocalModeCool = setVitocalStateOff(vitocalModeCool, VITOCAL_MODE_COOL)
+	case COOL:
+		v.Mode = domain.MODE_COOL
+		vitocalModeCool = setVitocalStateOn(vitocalModeCool, VITOCAL_MODE_COOL)
+	}
+	// Compatibility contract: compressor_hz stays an integer raw value (e.g. 462).
+	// Existing consumers divide this value by 10 to obtain Hz.
+	if raw, ok := register(b, 7219); ok {
+		v.CompressorHz = int(raw)
+	}
+	if raw, ok := register(b, 7220); ok {
+		v.FanSpeed = int(raw)
+	}
+	if raw, ok := register(b, 7221); ok {
+		v.PumpSpeed = int(raw)
+	}
+	if raw, ok := register(b, 7222); ok {
+		v.Hours = int(raw)
+	}
+}
+
+func decodeMachine(v *domain.Vitocal, b *registers.Block) {
+	w0, _ := register(b, 480)
+	w2, _ := register(b, 482)
+	b3, b4 := byte(w0>>8), byte(w0)
+	if b3&ON == 0 {
+		if v.CompressorRequired {
+			if b4&COMPRESSOR_STARTING == COMPRESSOR_STARTING {
+				v.CompressorStatus = domain.STARTING2
+			} else {
+				v.CompressorStatus = domain.STARTING
+			}
+		} else {
+			v.CompressorStatus = domain.OFF
+		}
+	} else if b3&OFF == 0 {
+		v.CompressorStatus = domain.ON
+	}
+	if b3&CRANKCASE_HEATER == CRANKCASE_HEATER {
+		v.CrankcaseHeater = domain.ON
+	} else {
+		v.CrankcaseHeater = domain.OFF
+	}
+	if b4&COMPRESSOR_THRUST == COMPRESSOR_THRUST {
+		v.CompressorThrust = domain.ON
+	} else {
+		v.CompressorThrust = domain.OFF
+	}
+	if w2&0x0600 == 0x0600 {
+		v.PumpStatus = domain.ON
+		vitocalPump = setVitocalStateOn(vitocalPump, VITOCAL_PUMP_ON)
+	} else if w2&0x0200 == 0x0200 {
+		v.PumpStatus = domain.WATER_PUMP_VENTING
+		vitocalPump = setVitocalStateOn(vitocalPump, VITOCAL_PUMP_ON)
+	} else {
+		v.PumpStatus = domain.OFF
+		vitocalPump = setVitocalStateOff(vitocalPump, VITOCAL_PUMP_ON)
+	}
+}
+
+func decodeErrors(v *domain.Vitocal, b *registers.Block) {
+	v.Errors.Error1, _ = register(b, 970)
+	v.Errors.Error2, _ = register(b, 971)
+	v.Errors.Error3, _ = register(b, 972)
+	v.Errors.Error4, _ = register(b, 973)
+	v.Errors.Error5, _ = register(b, 974)
+}
+
+func temperatureLog(v *domain.Vitocal, b *registers.Block) (string, string) {
+	var high, low float64
+	if n, ok := scaledSigned(b, 401); ok {
+		high = n
+	}
+	if n, ok := scaledSigned(b, 400); ok {
+		low = n
+	}
+	out := fmt.Sprintf("Temp: wtr_in=%.1f wtr_out=%.1f dhw=%s ext=%s cmp_in=%s cmp_out=%s - Press: suct=%.2f cond=%.2f", low, high, v.Temperatures.DHW, v.Temperatures.External, v.Temperatures.CompressorIn, v.Temperatures.CompressorOut, float64(v.PressureSuction)/100, float64(v.PressureCondensation)/100)
+	raw := ""
+	for i, x := range b.Values {
+		raw += fmt.Sprintf("%04x ", x)
+		if i >= 49 {
+			break
+		}
+	}
+	return out, raw
+}
+func stateLog(b *registers.Block) string {
+	s := ""
+	for _, v := range b.Values {
+		s += fmt.Sprintf(" %04x", v)
+	}
+	return s
+}
+func machineLogText(b *registers.Block) string {
+	s := ""
+	for _, v := range b.Values {
+		s += fmt.Sprintf(" %04x", v)
+	}
+	return s
+}
+func errorLog(b *registers.Block) string {
+	s := ""
+	for _, v := range b.Values {
+		s += fmt.Sprintf(" %d", v)
+	}
+	return s
+}
+
+// decodeHistoricalError interprets the experimentally observed five-word
+// record at register 980. Word 0 remains deliberately unnamed. The timestamp
+// is a high-word-first, unsigned 32-bit Unix value.
+func decodeHistoricalError(selector uint16, selectorKnown bool, values []uint16) (vitocal.HistoricalError, bool) {
+	if len(values) != 5 {
+		return vitocal.HistoricalError{}, false
+	}
+	var raw [5]uint16
+	copy(raw[:], values)
+	unixTimestamp := uint32(values[3])<<16 | uint32(values[4])
+	return vitocal.HistoricalError{
+		Selector: selector, SelectorKnown: selectorKnown,
+		Unknown: values[0], Index: values[1], Code: values[2],
+		TimestampUTC:  time.Unix(int64(unixTimestamp), 0).UTC(),
+		TimestampRaw:  [2]uint16{values[3], values[4]},
+		UnixTimestamp: unixTimestamp, Raw: raw,
+	}, true
+}
+
+// appendHistoricalError prevents repeated polling of the same selected record
+// from duplicating it in the pending MQTT payload.
+func appendHistoricalError(existing []vitocal.HistoricalError, event vitocal.HistoricalError) []vitocal.HistoricalError {
+	for _, old := range existing {
+		if old.Code == event.Code && old.UnixTimestamp == event.UnixTimestamp && old.Raw == event.Raw {
+			return existing
+		}
+	}
+	return append(existing, event)
+}
+
+func publishTelemetry(v *domain.Vitocal, last *time.Time, machine, states, temperatures, errors, raw string) bool {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		logger.Log.Error().Err(err).Msg("failed to generate telemetry JSON")
+		return false
+	}
+	seconds := base.StandbyThrottleSeconds
+	if v.Status == domain.ON || v.PumpStatus == domain.ON {
+		seconds = base.RunningThrottleSeconds
+	}
+	if v.Errors.Error1 != 0 || v.Errors.Error2 != 0 || v.Errors.Error3 != 0 || v.Errors.Error4 != 0 || v.Errors.Error5 != 0 {
+		seconds = 0
+	}
+	if v.Timestamp.Sub(*last).Seconds() <= seconds {
+		return false
+	}
+	logger.Log.Info().Msgf("%s - %s - %s - %s", machine, states, temperatures, errors)
+	if base.RawLog {
+		logger.Log.Trace().Msg(raw)
+	}
+	if mqttEnqueue == nil {
+		logger.Log.Error().Msg("MQTT publisher is not configured")
+		return false
+	}
+	if err := mqttEnqueue(base.MqttTopic, false, string(payload)); err != nil {
+		logger.Log.Error().Err(err).Msg("error sending telemetry to MQTT")
+		return false
+	}
+	*last = v.Timestamp
+	return true
 }
 
 func setVitocalStateOn(state uint8, file string) uint8 {
-	if state == OFF || state == 0xFF {
-		_, err := os.Create(base.BaseSHM + file)
-		if err != nil {
-			logger.Log.Error().Msgf("error creating status file: ", base.BaseSHM+file)
+	if state == OFF || state == 0xff {
+		if _, err := os.Create(base.BaseSHM + file); err != nil {
+			logger.Log.Error().Err(err).Msgf("creating state file %s", file)
 			return state
-		} else {
-			return ON
 		}
-	} else {
-		return state
+		return ON
 	}
+	return state
 }
-
 func setVitocalStateOff(state uint8, file string) uint8 {
-	if state == ON || state == 0xFF {
-		cmd := exec.Command("/bin/rm", "-f", base.BaseSHM+file)
-		err := cmd.Run()
-		if err != nil {
-			logger.Log.Error().Msgf("error removing status file %s: %s\n", file, err)
+	if state == ON || state == 0xff {
+		if err := os.Remove(base.BaseSHM + file); err != nil && !os.IsNotExist(err) {
+			logger.Log.Error().Err(err).Msgf("removing state file %s", file)
 			return state
-		} else {
-			return OFF
 		}
-	} else {
-		return state
+		return OFF
+	}
+	return state
+}
+func removeStateFiles() {
+	for _, name := range []string{VITOCAL_POWERED, VITOCAL_STATUS_ON, VITOCAL_PUMP_ON, VITOCAL_COMPRESSOR_ON, VITOCAL_MODE_COOL, VITOCAL_DEFROST} {
+		_ = os.Remove(base.BaseSHM + name)
 	}
 }
 
-func getValues(buf []byte, size int) []uint16 {
-	var values []uint16
-	offset := 3
-	for i := 0; i < size/2; i++ {
-		address := offset + i*2
-		byte16 := []byte{buf[address], buf[address+1]}
-		values = append(values, binary.BigEndian.Uint16(byte16))
-	}
-	return values
-}
-
-func crc16(buf []byte, size int) [2]byte {
-	//fmt.Printf("Checksum: %01x %01x - %d\n", uint8(buf[size+4]), buf[size+3], size)
-	var checksum [2]byte
-	var regCRC uint16 = 0xFFFF
-	for i := 0; i < size-2; i++ {
-		regCRC ^= uint16(buf[i])
-		for j := 0; j < 8; j++ {
-			if (regCRC & 0x01) == 1 {
-				regCRC = (regCRC >> 1) ^ 0xA001
-			} else {
-				regCRC = regCRC >> 1
-			}
-		}
-	}
-	checksum[1] = byte((regCRC >> 8) & 0xFF)
-	checksum[0] = byte(regCRC & 0xFF)
-	return checksum
+// ParseRawRegisterAddress is exported for diagnostic tools consuming register keys.
+func ParseRawRegisterAddress(s string) (uint16, error) {
+	n, err := strconv.ParseUint(s, 10, 16)
+	return uint16(n), err
 }

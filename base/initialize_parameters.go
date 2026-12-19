@@ -73,6 +73,13 @@ const (
 
 	rawLogKey     string = "RAWLOG"
 	rawLogDefault bool   = false
+
+	fullRawRetentionDaysKey            string = "FULL_RAW_HISTORY_RETENTION_DAYS"
+	fullRawRetentionDaysDefault        int    = 30
+	olderRunningIntervalMinutesKey     string = "OLDER_RUNNING_INTERVAL_MINUTES"
+	olderRunningIntervalMinutesDefault int    = 5
+	olderIdleIntervalMinutesKey        string = "OLDER_IDLE_INTERVAL_MINUTES"
+	olderIdleIntervalMinutesDefault    int    = 15
 )
 
 var (
@@ -89,6 +96,9 @@ var (
 	RunningThrottleSeconds         float64
 	BaseSHM                        string
 	RawLog                         bool
+	FullRawHistoryRetentionDays    int
+	OlderRunningIntervalMinutes    int
+	OlderIdleIntervalMinutes       int
 )
 
 func init() {
@@ -109,25 +119,15 @@ func init() {
 		LogLevel = logLevelDefault
 	}
 
-	LogFile = strings.ToLower(os.Getenv(logFileKey))
-	if len(LogFile) <= 0 {
-		LogFile = logFileDefault
-	}
+	LogFile = logOutputOrDefault(os.Getenv(logFileKey), logFileDefault)
 
 	MqttServer = os.Getenv(mqttServerKey)
 	if len(MqttServer) <= 0 {
 		MqttServer = mqttServerDefault
 	}
 
-	MqttClientId = os.Getenv(mqttClientIdKey)
-	if len(MqttServer) <= 0 {
-		MqttClientId = mqttClientIdDefault
-	}
-
-	MqttTopic = os.Getenv(mqttTopicKey)
-	if len(MqttServer) <= 0 {
-		MqttTopic = mqttTopicDefault
-	}
+	MqttClientId = stringOrDefault(os.Getenv(mqttClientIdKey), mqttClientIdDefault)
+	MqttTopic = stringOrDefault(os.Getenv(mqttTopicKey), mqttTopicDefault)
 
 	if len(os.Getenv(vitocalModbusAddrKey)) == 0 {
 		VitocalModbusAddr = vitocalModbusAddrDefault
@@ -195,5 +195,40 @@ func init() {
 			RawLog = rawLogDefault
 		}
 	}
+	FullRawHistoryRetentionDays = positiveIntEnv(fullRawRetentionDaysKey, fullRawRetentionDaysDefault)
+	OlderRunningIntervalMinutes = positiveIntEnv(olderRunningIntervalMinutesKey, olderRunningIntervalMinutesDefault)
+	OlderIdleIntervalMinutes = positiveIntEnv(olderIdleIntervalMinutesKey, olderIdleIntervalMinutesDefault)
+
 	log.Print("RAWLOG: ", RawLog)
+}
+
+func positiveIntEnv(key string, fallback int) int {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 {
+		log.Printf("invalid %s=%q; using default %d", key, value, fallback)
+		return fallback
+	}
+	return n
+}
+
+// stringOrDefault applies a fallback to an unset or empty string setting.
+func stringOrDefault(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+// logOutputOrDefault normalises stdout/stderr but preserves path case because
+// file names may be case-sensitive on the target filesystem.
+func logOutputOrDefault(value, fallback string) string {
+	value = stringOrDefault(value, fallback)
+	if strings.EqualFold(value, "stdout") || strings.EqualFold(value, "stderr") {
+		return strings.ToLower(value)
+	}
+	return value
 }

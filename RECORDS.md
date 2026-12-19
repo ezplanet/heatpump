@@ -52,6 +52,8 @@ X X X X X X X X
             +- 1 = HEAT
 ```
 
+The state block begins at register 7214. Register 7222 is the RTC operating-hours counter exposed in this block; the project records it as an unsigned 16-bit hour count (confidence 3; width/rollover not verified). Register 7215 is retained raw because its bit meanings have not been established.
+
 #### MACHINE
 Record Size = 11 - Values Size = 6
 ```
@@ -100,3 +102,50 @@ X X X X  X X X X  X X X X  X X X X
 +--- Compressor ON  
 ```
 #### ERRORS
+
+## Register address correlation and interpretation layer
+
+An FC03 response does not contain its starting register address. The passive decoder therefore pairs each observed FC03 request (start address + quantity) with its corresponding response. This is necessary to assign actual register addresses rather than relying solely on response length. If a request is missing, no register address is guessed from the response length; the response is logged and skipped at the interpreted-block stage.
+
+The `registers.Block` layer preserves every 16-bit word by address. The separate `interpretation` layer applies definitions from `registers/catalogue.go`. The MQTT payload's additive `raw_registers` and `registers` objects expose both raw and interpreted data. Unknown registers remain in `raw_registers`.
+
+Known addresses in the polled 399–448 block include the documented temperatures 400, 401, 405, 422, 428, 433, 434, 435, 437, 438, 440, 443 and 447; pressures 406 and 414; and flow-rate register 444. Register 444's unit is not specified in the source table and is deliberately not guessed.
+
+The existing `compressor_hz` JSON field is intentionally unchanged: it is still an integer raw register value (e.g. 462), not a floating-point Hz value. Existing clients remain responsible for dividing it by 10.
+
+### Historical error records (experimental)
+
+The RTC selects a historical-error entry by writing the selector to register 981,
+then reads five registers beginning at 980. The five-word response is distinct
+from active errors at 970–974 and is interpreted only when its matching FC03
+request identifies start address 980 and quantity 5.
+
+| Word | Interpretation | Confidence |
+|---:|---|---:|
+| 0 | Unknown field; raw value retained without assigning a meaning | 0 |
+| 1 | Historical record index | 4 |
+| 2 | Error code | 4 |
+| 3–4 | Unsigned 32-bit Unix timestamp, high word first | 4 |
+
+This layout is experimentally observed on this controller; it is not part of
+the published register table. Each event in the additive MQTT field
+`historical_errors` includes the selector, whether the selector was observed,
+all decoded fields, UTC timestamp, timestamp words and all five original words.
+Repeated reads of the same selected record are deduplicated. Events are retained
+until a complete telemetry payload is successfully published to MQTT. Active
+error registers 970–974 continue to populate the existing `errors` object.
+
+## Error persistence distinction
+
+The RTC historical log is read from register 980 (five words); register 981 is
+observed as its record selector. These records are stored in `historical_errors`
+and are not conflated with current faults.
+
+The instantaneous active-error block is registers 970–974. Every complete
+polling cycle persists all five raw words in `register_samples`, even when the
+value is zero. `v_heatpump_active_errors` provides one row per cycle with
+human-readable slot names. `active_error_events` is a derived transition log:
+a non-zero value starts an event, subsequent identical samples update
+`last_seen_utc`, and a zero or changed code closes the event. The five slot
+values are retained exactly as observed; no undocumented slot semantics are
+assumed.

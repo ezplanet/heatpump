@@ -25,6 +25,22 @@
 
 package vitocal
 
+import "time"
+
+// HistoricalError is one entry from the controller's experimentally observed
+// five-word record at register 980. Word 0 is retained but intentionally unnamed.
+type HistoricalError struct {
+	Selector      uint16    `json:"selector"`
+	SelectorKnown bool      `json:"selector_known"`
+	Unknown       uint16    `json:"unknown"`
+	Index         uint16    `json:"index"`
+	Code          uint16    `json:"code"`
+	TimestampUTC  time.Time `json:"timestamp_utc"`
+	TimestampRaw  [2]uint16 `json:"timestamp_raw"`
+	UnixTimestamp uint32    `json:"unix_timestamp"`
+	Raw           [5]uint16 `json:"raw"`
+}
+
 type Errors struct {
 	Error1 uint16 `json:"error_1"`
 	Error2 uint16 `json:"error_2"`
