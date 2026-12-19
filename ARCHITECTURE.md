@@ -49,7 +49,34 @@ flowchart LR
 
 ## Data flow
 
-At each complete polling cycle, the decoder submits a copied register map and copied Modbus frames to the SQLite queue and a separately marshalled JSON payload to the MQTT queue. The SQLite and MQTT queues are independent. Historical-error records are submitted to the SQLite queue when decoded. The SQLite worker preserves FIFO order across cycles and historical events.
+At each complete polling cycle, the decoder submits a copied register map and copied Modbus frames to the SQLite queue and a separately marshalled JSON payload to the MQTT queue when the publication throttle permits it. The SQLite and MQTT queues are independent. Historical-error records are submitted to the SQLite queue when decoded. The SQLite worker preserves FIFO order across cycles and historical events.
+
+## MQTT snapshot and publication throttle
+
+MQTT carries periodic telemetry snapshots, not a stream of individual error
+notifications. The throttle is evaluated on each complete four-block telemetry
+cycle:
+
+- Use `RUNNING_THROTTLE_SECONDS` when the decoded machine status is `ON`, the
+  circulation pump status is `ON`, or an active error is present.
+- Otherwise use `STANDBY_THROTTLE_SECONDS`.
+
+Consequently, a heat pump in standby publishes at the running interval as soon
+as an active error is observed, and returns to the standby interval after the
+active error clears. With the installation values `STANDBY_THROTTLE_SECONDS=30`
+and `RUNNING_THROTTLE_SECONDS=1`, those intervals are 30 seconds and 1 second,
+respectively. These are configuration values, not hard-coded intervals; the
+application fallback defaults are 60 and 1 seconds if the variables are unset.
+
+The MQTT `errors` object has nullable `active` and `historical` properties.
+Both use `domain/vitocal.Error`; `unknown_1` is populated only for a historical
+record. The MQTT model represents one active error and one historical error per
+snapshot. Active errors are read from five registers (970–974), but the decoder
+publishes the first non-zero slot if multiple slots are occupied and logs a
+warning. SQLite independently preserves and tracks all five slots. Historical
+records are decoded from the five-word response at register 980. The selector
+is not part of the current error model or persisted as a decoded field; legacy
+selector columns in SQLite remain NULL/0.
 
 The queue APIs are non-blocking. If a queue is full, enqueue returns an explicit error. The decoder logs the failure and reconnects rather than silently pretending the data was persisted or published. A bounded in-memory queue cannot guarantee indefinite capture through an arbitrarily long storage outage; a durable disk spool would be required for that stronger guarantee. The current implementation deliberately does not silently drop a database job.
 
@@ -65,9 +92,17 @@ The five active-error slots are registers 970–974. Slot identity is one-based 
 
 Every polling-cycle register sample and every error transition has a UTC timestamp. The email's timestamp is the observation time of the raised or cleared transition.
 
-## Historical error index
+## Historical error record
 
-Register 981 selects a history position; register 980 returns the five-word record. The index is a temporary position, not a stable event identifier. It is retained for diagnostics only. Historical deduplication uses the decoded error code, event Unix timestamp and complete raw words, not the selector/index alone. The raw record and capture timestamp are retained.
+Register 980 returns a five-word historical record. Word 0 is retained as
+`unknown_1`; word 1 is the record index; word 2 is the error code; words 3–4
+form a high-word-first unsigned Unix timestamp. The record index is a temporary
+history-list position, not a stable event identifier. Historical deduplication
+uses the decoded error code, event Unix timestamp and complete raw words. The
+raw record and monitor capture timestamp are retained in SQLite. The current
+implementation does not associate a selector write to register 981 with the
+record; legacy selector columns remain in the database but are written as
+`NULL`/`0`.
 
 ## SMTP configuration
 

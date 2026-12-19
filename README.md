@@ -50,8 +50,10 @@ The MQTT payload contains the interpreted telemetry fields only. Raw Modbus
 register values and the register catalogue are retained internally for SQLite
 recording and diagnostics; they are not included in the MQTT JSON.
 
-The temperature field for domestic hot water is `domestic_hot_water`. Errors
-use one common object shape for active and historical records:
+The temperature field for domestic hot water is `domestic_hot_water`. The
+SQLite views retain their existing `dhw_temperature_c` column name; that SQL
+column is separate from the MQTT JSON schema. Errors use one common object
+shape for active and historical records:
 
 ```json
 {
@@ -74,7 +76,10 @@ An active error has `index`, `code` and `timestamp_utc`; a historical error
 has those same fields plus `unknown_1`, which represents word 0 of the
 five-word historical record. The two error properties are JSON `null` when no
 corresponding error is present. The MQTT model represents at most one active
-and one historical error in a snapshot.
+and one historical error in a snapshot. Active errors are read from registers
+970–974; if more than one slot is non-zero, the first occupied slot is
+published and a warning is logged. SQLite still records all five slot values
+and tracks each slot independently.
 
 #### Notes
 Repositories: github.com and local gitea
@@ -161,8 +166,10 @@ Tables:
   raw bytes, function code, observed direction classification and available
   address/count metadata. FC06 frames are labelled `write_or_echo` because the
   passive bridge stream cannot distinguish a request from its identical echo.
-- `historical_errors`: RTC history records read from register 980, with the
-  selector from observed writes to 981, raw words and decoded UTC event time.
+- `historical_errors`: RTC history records read from register 980, with all
+  five raw words and the decoded UTC event time. The legacy `selector` and
+  `selector_known` columns remain for compatibility with the existing schema;
+  the current decoder does not populate them (`NULL` and `0`, respectively).
 - `active_error_events`: transitions inferred from non-zero values in the
   five active-error words (970–974). Each slot/code has first-seen, last-seen
   and cleared timestamps. The raw per-cycle values remain in

@@ -70,7 +70,7 @@ LIMIT 20;
 
 ```sql
 SELECT event_id, recorded_at_utc, error_code, event_timestamp_utc,
-       selector, selector_known, record_index, raw_words
+       selector, selector_known, record_index, unknown_word, raw_words
 FROM v_heatpump_errors
 ORDER BY recorded_at_utc DESC;
 ```
@@ -119,6 +119,12 @@ The view names and column names are convenience labels, not a guarantee that
 every register's engineering interpretation is fully verified. In
 particular:
 
+- `dhw_temperature_c` is the existing SQLite view-column name for register
+  405. The MQTT JSON field is `temperatures.domestic_hot_water`; changing the
+  MQTT field did not rename the SQL column.
+- `selector` and `selector_known` in `v_heatpump_errors` are legacy SQLite
+  columns. The current decoder writes `NULL` and `0`; the selector is not part
+  of the current MQTT error model.
 - `dhw_temperature_c` currently applies signed-16-bit / 10 scaling to
   register 405 without filtering sentinel values. A raw `32766` consequently
   appears as `3276.6`; this is not a plausible physical temperature and must

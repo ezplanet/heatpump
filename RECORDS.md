@@ -117,10 +117,11 @@ The temperature field for register 405 is `domestic_hot_water`. The MQTT error o
 
 ### Historical error records (experimental)
 
-The RTC selects a historical-error entry by writing the selector to register 981,
-then reads five registers beginning at 980. The five-word response is distinct
-from active errors at 970–974 and is interpreted only when its matching FC03
-request identifies start address 980 and quantity 5.
+The RTC reads a five-word historical-error record beginning at register 980.
+The response is distinct from active errors at 970–974 and is interpreted only
+when its matching FC03 request identifies start address 980 and quantity 5.
+The current decoder does not associate a write to register 981 with this
+response; selector metadata is not part of the current error model.
 
 | Word | Interpretation | Confidence |
 |---:|---|---:|
@@ -133,13 +134,17 @@ This layout is experimentally observed on this controller; it is not part of
 the published register table. The MQTT `errors.historical` property uses the
 common `Error` structure: `index`, `code`, `timestamp_utc`, and `unknown_1`.
 Raw frames and register samples remain available in SQLite. Active error
-registers 970–974 populate `errors.active` with the first non-zero slot.
+registers 970–974 populate `errors.active` with the first non-zero slot. If
+multiple active slots are non-zero, the decoder logs a warning; the database
+continues to preserve and track all five slots independently.
 
 ## Error persistence distinction
 
-The RTC historical log is read from register 980 (five words); register 981 is
-observed as its record selector. These records are stored in `historical_errors`
-and are not conflated with current faults.
+The RTC historical log is read from register 980 (five words). These records
+are stored in `historical_errors` and are not conflated with current faults.
+The existing SQLite `selector` and `selector_known` columns are legacy schema
+fields; the current decoder stores `NULL` and `0` in them and does not expose a
+selector in MQTT.
 
 The instantaneous active-error block is registers 970–974. Every complete
 polling cycle persists all five raw words in `register_samples`, even when the

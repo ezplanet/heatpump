@@ -148,7 +148,7 @@ Decoded five-word records returned from register 980. `event_timestamp_utc` is t
 | `timestamp_word_high`, `timestamp_word_low` | Original timestamp words. |
 | `raw_words` | All five original words, comma-separated. |
 
-The original table has a legacy uniqueness constraint involving selector/index. The application performs content-based deduplication using `(error_code,unix_timestamp,raw_words)`; `ix_historical_error_identity` supports that lookup when a history index shifts.
+The original table has a legacy uniqueness constraint involving selector/index. The application also performs content-based deduplication using `(error_code,unix_timestamp,raw_words)`; because `raw_words` includes word 1 (`record_index`), a changed record index changes this content-based key. The `ix_historical_error_identity` index supports the lookup.
 
 ### `active_error_events`
 
@@ -220,7 +220,7 @@ samples into named columns.
 | `water_inlet_temperature_c` | 400 | Signed 16-bit value divided by 10, °C. |
 | `water_outlet_temperature_c` | 401 | Signed 16-bit value divided by 10, °C. |
 | `water_temperature_delta_c` | 400, 401 | Outlet minus inlet, °C. Calculated from the converted values. |
-| `dhw_temperature_c` | 405 | Signed 16-bit value divided by 10, °C. No sentinel filtering is currently applied. |
+| `dhw_temperature_c` | 405 | Signed 16-bit value divided by 10, °C. This is the existing SQLite view-column name; MQTT uses `temperatures.domestic_hot_water`. No sentinel filtering is currently applied. |
 | `outdoor_temperature_c` | 428 | Signed 16-bit value divided by 10, °C. |
 | `high_pressure_bar` | 406 | Unsigned raw value divided by 100, bar. |
 | `low_pressure_bar` | 414 | Unsigned raw value divided by 100, bar. |
@@ -254,7 +254,9 @@ LIMIT 20;
 **Grain:** one row per cycle. A projection of `v_heatpump_telemetry` containing
 `cycle_id`, `timestamp_utc`, `water_inlet_temperature_c`,
 `water_outlet_temperature_c`, `water_temperature_delta_c`,
-`dhw_temperature_c`, and `outdoor_temperature_c`. It uses exactly the same
+`dhw_temperature_c`, and `outdoor_temperature_c`. The `dhw_temperature_c`
+name is retained in the SQL view for database compatibility; the MQTT JSON
+field is `temperatures.domestic_hot_water`. The view uses exactly the same
 scaling and caveats as the parent view, including the unfiltered register-405
 value.
 
@@ -330,7 +332,8 @@ per-cycle register history, not the deduplicated error-event history.
 
 A direct `SELECT *` projection of `historical_errors`. It exposes the same
 columns and rows as that table: the received historical error records,
-including raw words, decoded error code, selector/index metadata and the
+including raw words, decoded error code, the legacy selector columns (NULL/0
+for records written by the current decoder), record index and the
 heat-pump-provided event timestamp. `record_index` is a temporary position,
 not a stable event identifier. See the `historical_errors` table description
 above for column definitions and deduplication behaviour.
@@ -364,7 +367,7 @@ unsigned 16-bit value.
 ## Operational notes
 
 - A complete cycle is inserted transactionally with every raw register sample (including zero-valued 970–974 registers) and its Modbus frames. Active-error transitions and outbox notifications are committed in the same transaction.
-- Historical records are inserted independently by the SQLite writer when register 980 is decoded. The writer deduplicates on error code, event Unix timestamp and all five raw words; selector/index changes do not create duplicate history events.
+- Historical records are inserted independently by the SQLite writer when register 980 is decoded. The writer deduplicates on error code, event Unix timestamp and all five raw words. Because the record index is word 1 and is included in `raw_words`, a changed record index changes the deduplication key.
 - Every raw register sample timestamp is the cycle completion/observation timestamp, not an inferred controller timestamp. The transition log uses that same timestamp.
 - Do not interpret the temporary historical `record_index` as a persistent event ID.
 - Schema creation uses `IF NOT EXISTS`; the application adds the new tables and indexes on startup. Existing databases retain their original table definitions. The content-based historical unique index is added without destructive migration.
