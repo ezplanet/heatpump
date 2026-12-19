@@ -168,7 +168,7 @@ func Decode(c net.Conn) error {
 							historySelectorKnown = true
 						}
 						for i, value := range values {
-							logger.Log.Info().Msgf("observed Modbus write FC%02X register=%d value=%d (0x%04X)", frame.Function, int(start)+i, value, value)
+							logger.Log.Debug().Msgf("observed Modbus write FC%02X register=%d value=%d (0x%04X)", frame.Function, int(start)+i, value, value)
 						}
 					} else {
 						logger.Log.Trace().Msgf("observed write frame: %s", frame)
